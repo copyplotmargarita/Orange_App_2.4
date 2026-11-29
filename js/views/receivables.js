@@ -15,22 +15,31 @@ export async function renderReceivables(container) {
     const currentBcvRate = parseFloat(localStorage.getItem('bcvRate')) || 1;
 
     container.innerHTML = `
-        <div id="receivablesTopSticky" style="position: sticky; top: -0.75rem; background: var(--background); z-index: 50; margin-top: -0.75rem; padding-top: 0.75rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border);">
-            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem;">
-                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                    <button class="btn btn-outline" id="backToDashboardBtn" style="white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 12px; height: 34px; font-size: 0.85rem; flex-shrink: 0;">&larr; Volver</button>
-                    <h2 style="color: var(--primary); font-size: 1.25rem; font-weight: 800; margin-bottom: 0; white-space: nowrap;">📋 Cuentas por Cobrar</h2>
-                </div>
+        <div id="receivablesTopSticky" style="position: sticky; top: -0.75rem; background: var(--background); z-index: 50; margin-top: -0.75rem; padding-top: 0.75rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); width: 100%; height: 80px; box-sizing: border-box;">
+            <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; height: 100%; gap: 1rem;">
                 
-                <div style="position: relative; flex-grow: 1; min-width: 260px; max-width: 400px; margin-left: auto;">
-                    <input type="text" id="searchClientInput" placeholder="🔍 Buscar cliente..." style="padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.03); color: #ffffff; width: 100%; box-sizing: border-box; font-size: 14px;">
+                <!-- Izquierda: Botón y Título -->
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1;">
+                    <button class="btn btn-outline" id="backToDashboardBtn" style="white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 12px; height: 34px; font-size: 0.85rem; flex-shrink: 0;">&larr; Volver</button>
+                    <h2 style="color: var(--primary); font-size: 1.25rem; font-weight: 800; margin: 0; white-space: nowrap; flex-shrink: 0;">📋 Cuentas por Cobrar</h2>
                 </div>
+
+                <!-- Centro: Métricas (Ancho fijo de 750px, centrado) -->
+                <div style="width: 100%; max-width: 750px; flex-shrink: 0; display: flex; justify-content: center;">
+                    <div id="receivables-metrics-inline" style="width: 100%;">
+                        <!-- Aquí renderGlobalMetrics inyectará las tarjetas -->
+                    </div>
+                </div>
+
+                <!-- Derecha: Buscador -->
+                <div style="position: relative; width: 250px; flex-shrink: 0; display: flex; justify-content: flex-end; flex: 1;">
+                    <input type="text" id="searchClientInput" placeholder="🔍 Buscar cliente..." style="padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.03); color: #ffffff; width: 100%; max-width: 250px; box-sizing: border-box; font-size: 13px;">
+                </div>
+
             </div>
-            
-            <div id="receivables-metrics"></div>
         </div>
         
-        <div class="card" style="padding:0;overflow:visible;border-radius:12px;">
+        <div style="padding:0;overflow:visible;">
             <div id="receivables-content">
                 <p style="padding: 1rem;">Cargando datos...</p>
             </div>
@@ -81,9 +90,32 @@ export async function renderReceivables(container) {
             .metrics-grid-2 .value { font-size: 24px; font-weight: 700; color: #e0e2ee; }
             
             .metrics-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 15px; margin-bottom: 20px; }
-            .metrics-grid .metric-box { background: rgba(255,255,255,0.03); padding: 15px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.05); text-align: center; }
-            .metrics-grid .title { font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 5px; }
-            .metrics-grid .value { font-size: 18px; font-weight: bold; color: #ffffff; }
+            .metrics-grid .metric-box {
+                background: rgba(255,255,255,0.03);
+                padding: 12px 8px; /* Un poco menos de padding para pantallas de 750px */
+                border-radius: 8px;
+                border: 1px solid rgba(255,255,255,0.05);
+                text-align: center;
+                display: flex;
+                flex-direction: column;
+                justify-content: center;
+                overflow: hidden;
+            }
+            .metrics-grid .title {
+                font-size: 9px; /* Letra un poco más pequeña para que quepa bien */
+                color: #a0aec0;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                margin-bottom: 5px;
+                white-space: nowrap;
+                text-overflow: ellipsis;
+                overflow: hidden;
+            }
+            .metrics-grid .value {
+                font-size: 16px; /* Ajustado para que no se desborde en 750px */
+                font-weight: bold;
+                color: #ffffff;
+            }
             
             #searchClientInput:focus { border-color: #63b3ed; outline: none; background: rgba(255,255,255,0.05); }
             
@@ -96,10 +128,63 @@ export async function renderReceivables(container) {
             
             /* Forzar fondo oscuro en las opciones del select */
             .form-control option { background: #1a202c; color: #ffffff; }
+
+            /* --- NUEVOS ESTILOS PARA LIMITAR TABLA A 750PX --- */
+            .table-responsive-wrapper {
+                width: 100%;
+                max-width: 750px;
+                overflow-x: clip;
+                -webkit-overflow-scrolling: touch;
+                background-color: var(--surface);
+                border: 1px solid var(--border);
+                border-radius: 12px;
+                box-shadow: var(--shadow-md);
+                padding: 1rem;
+                box-sizing: border-box;
+            }
+
+            #clientsTable {
+                width: 100% !important;
+                max-width: 750px !important;
+                table-layout: fixed !important; /* Crucial para evitar que se desborde */
+            }
+
+            /* Anchos proporcionales para las 6 columnas */
+            #clientsTable th:nth-child(1) { width: 26%; } /* Cliente */
+            #clientsTable th:nth-child(2) { width: 13%; } /* Facturas (Más ancho) */
+            #clientsTable th:nth-child(3) { width: 14%; } /* Deuda ($) */
+            #clientsTable th:nth-child(4) { width: 17%; } /* Deuda (Bs) */
+            #clientsTable th:nth-child(5) { width: 15%; } /* F. Más Antigua */
+            #clientsTable th:nth-child(6) { width: 15%; } /* Última Compra */
+
+            /* Ajustes para que el texto no rompa el diseño */
+            #clientsTable th, 
+            #clientsTable td {
+                padding: 10px 4px !important;
+                font-size: 0.75rem !important;
+                word-wrap: break-word;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+
+            #clientsTable th {
+                white-space: nowrap !important; /* Evita que "Facturas" se rompa */
+                font-size: 0.7rem !important;   /* Un poco más pequeño para que quepa */
+            }
+
+            #clientsTable td {
+                white-space: normal !important; /* Permite que los nombres largos sí bajen de línea */
+            }
+
+            /* Asegurar fondo sólido en el sticky */
+            #clientsTable th.sticky-th {
+                background-color: var(--surface) !important; /* Fondo sólido */
+                z-index: 10;
+            }
         </style>
     `;
 
-    const metricsDiv = container.querySelector('#receivables-metrics');
+    const metricsDiv = container.querySelector('#receivables-metrics-inline');
     const contentDiv = container.querySelector('#receivables-content');
 
     const backBtn = container.querySelector('#backToDashboardBtn');
@@ -200,30 +285,29 @@ export async function renderReceivables(container) {
 
         // Función para renderizar métricas globales
         function renderGlobalMetrics() {
-            const metricsDiv = container.querySelector('#receivables-metrics');
+            const metricsDiv = container.querySelector('#receivables-metrics-inline');
             if (!metricsDiv) return;
+            
             metricsDiv.innerHTML = `
-                <div class="desktop-only">
-                    <div class="metrics-grid" style="grid-template-columns: repeat(4, 1fr);">
-                        <div class="metric-box">
-                            <div class="title">Total Deuda ($)</div>
-                            <div class="value" style="color: #ffffff;">$ ${fmt(totalDebtUSD)}</div>
-                        </div>
-                        <div class="metric-box">
-                            <div class="title">Total Deuda (Bs)</div>
-                            <div class="value" style="color: #ffffff;">Bs. ${fmt(totalDebtBs)}</div>
-                        </div>
-                        <div class="metric-box">
-                            <div class="title">Deuda Nueva (Hoy)</div>
-                            <div class="value">$ ${fmt(debtToday)}</div>
-                        </div>
-                        <div class="metric-box">
-                            <div class="title">Deuda Nueva (Esta Sem.)</div>
-                            <div class="value">$ ${fmt(debtWeek)}</div>
-                        </div>
+                <div class="desktop-only" style="display: flex; justify-content: space-between; gap: 10px; width: 100%;">
+                    <div class="metric-box" style="flex: 1; height: 75px; box-sizing: border-box; padding: 10px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+                        <div class="title" style="font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">Total Deuda ($)</div>
+                        <div class="value" style="font-size: 18px; font-weight: bold; color: #ffffff;">$ ${fmt(totalDebtUSD)}</div>
+                    </div>
+                    <div class="metric-box" style="flex: 1; height: 75px; box-sizing: border-box; padding: 10px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+                        <div class="title" style="font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">Total Deuda (Bs)</div>
+                        <div class="value" style="font-size: 18px; font-weight: bold; color: #ffffff;">Bs. ${fmt(totalDebtBs)}</div>
+                    </div>
+                    <div class="metric-box" style="flex: 1; height: 75px; box-sizing: border-box; padding: 10px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+                        <div class="title" style="font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">Deuda Nueva (Hoy)</div>
+                        <div class="value" style="font-size: 18px; font-weight: bold; color: #ffffff;">$ ${fmt(debtToday)}</div>
+                    </div>
+                    <div class="metric-box" style="flex: 1; height: 75px; box-sizing: border-box; padding: 10px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+                        <div class="title" style="font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">Deuda Nueva (Sem.)</div>
+                        <div class="value" style="font-size: 18px; font-weight: bold; color: #ffffff;">$ ${fmt(debtWeek)}</div>
                     </div>
                 </div>
-                <div class="mobile-only">
+                <div class="mobile-only" style="width: 100%;">
                     <div class="metrics-grid-2">
                         <div class="metric-box">
                             <div class="title">Clientes con Deuda</div>
@@ -251,31 +335,33 @@ export async function renderReceivables(container) {
         }
 
         contentDiv.innerHTML = `
-            <div class="desktop-only">
-                <table class="premium-table" id="clientsTable" style="margin-bottom:0;">
-                    <thead>
-                        <tr>
-                            <th class="sticky-th" style="position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-left-radius: 12px;">Cliente</th>
-                            <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">Facturas</th>
-                            <th class="sticky-th" style="text-align: right; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">Deuda ($)</th>
-                            <th class="sticky-th" style="text-align: right; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">Deuda (Bs)</th>
-                            <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">F. Más Antigua</th>
-                            <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-right-radius: 12px;">Última Compra</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${clientsArray.map(client => `
-                            <tr class="clickable-row desktop-row" data-client-id="${client.clientId}">
-                                <td style="font-weight: 500; color: #ffffff;">${client.clientName}</td>
-                                <td style="text-align: center; color: #ffffff;">${client.invoiceCount}</td>
-                                <td style="text-align: right; font-weight: bold; color: #ffffff;">$ ${fmt(client.totalDebt)}</td>
-                                <td style="text-align: right; font-weight: bold; color: #ffffff;">Bs. ${fmt(client.totalDebtBs)}</td>
-                                <td style="text-align: center; color: #ffffff;">${formatDateToDDMMYYYY(client.oldestDate)}</td>
-                                <td style="text-align: center; color: #ffffff;">${formatDateToDDMMYYYY(client.newestDate)}</td>
+            <div class="desktop-only" style="display: flex; justify-content: center;">
+                <div class="table-responsive-wrapper">
+                    <table class="premium-table" id="clientsTable" style="margin-bottom:0;">
+                        <thead>
+                            <tr>
+                                <th class="sticky-th" style="position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-left-radius: 12px;">Cliente</th>
+                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">Facturas</th>
+                                <th class="sticky-th" style="text-align: right; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">Deuda ($)</th>
+                                <th class="sticky-th" style="text-align: right; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">Deuda (Bs)</th>
+                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border);">F. Más Antigua</th>
+                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-right-radius: 12px;">Última Compra</th>
                             </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody>
+                            ${clientsArray.map(client => `
+                                <tr class="clickable-row desktop-row" data-client-id="${client.clientId}">
+                                    <td style="font-weight: 500; color: #ffffff;">${client.clientName}</td>
+                                    <td style="text-align: center; color: #ffffff;">${client.invoiceCount}</td>
+                                    <td style="text-align: right; font-weight: bold; color: #ffffff;">$ ${fmt(client.totalDebt)}</td>
+                                    <td style="text-align: right; font-weight: bold; color: #ffffff;">Bs. ${fmt(client.totalDebtBs)}</td>
+                                    <td style="text-align: center; color: #ffffff;">${formatDateToDDMMYYYY(client.oldestDate)}</td>
+                                    <td style="text-align: center; color: #ffffff;">${formatDateToDDMMYYYY(client.newestDate)}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
             </div>
             
             <div class="mobile-only">
@@ -318,8 +404,12 @@ export async function renderReceivables(container) {
         const topSticky = container.querySelector('#receivablesTopSticky');
         if (topSticky) {
             const updateSticky = () => {
-                const h = topSticky.offsetHeight - 12;
-                container.querySelectorAll('.sticky-th').forEach(th => th.style.top = h + 'px');
+                const h = topSticky.offsetHeight - 12; // Ajuste para que no quede un hueco
+                container.querySelectorAll('.sticky-th').forEach(th => {
+                    th.style.top = h + 'px';
+                    th.style.position = 'sticky';
+                    th.style.zIndex = '20'; // Asegurar que esté por encima de las filas
+                });
             };
             const ro = new ResizeObserver(updateSticky);
             ro.observe(topSticky);
@@ -370,48 +460,55 @@ function renderClientReceivables(clientData, container, backToMainCallback) {
     clientData.sales.sort((a, b) => new Date(a.date) - new Date(b.date));
 
     container.innerHTML = `
-        <div id="receivablesTopSticky" style="position: sticky; top: -0.75rem; background: var(--background); z-index: 50; margin-top: -0.75rem; padding-top: 0.75rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border);">
-            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem;">
-                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                    <button class="btn btn-outline" id="backToReceivablesBtn" style="white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 12px; height: 34px; font-size: 0.85rem; flex-shrink: 0;">&larr; Volver</button>
-                    <h2 style="color: var(--primary); font-size: 1.25rem; font-weight: 800; margin-bottom: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px;">📋 ${clientData.clientName}</h2>
-                </div>
+        <div id="receivablesTopSticky" style="position: sticky; top: -0.75rem; background: var(--background); z-index: 50; margin-top: -0.75rem; padding-top: 0.75rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); width: 100%; height: 80px; box-sizing: border-box;">
+            <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; height: 100%; gap: 1rem;">
                 
-                <div style="width: 100%; display: flex; justify-content: flex-end; flex-grow: 1; max-width: 400px;">
-                    <button class="btn btn-primary" id="massPayBtn" style="width: 100%; padding: 0 16px; height: 42px; font-weight: 700; font-size: 0.9rem; white-space: nowrap; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center;">💰 Cargar Pago Global</button>
+                <!-- Izquierda: Botón y Nombre -->
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1;">
+                    <button class="btn btn-outline" id="backToReceivablesBtn" style="white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 12px; height: 34px; font-size: 0.85rem; flex-shrink: 0;">&larr; Volver</button>
+                    <h2 style="color: var(--primary); font-size: 1.25rem; font-weight: 800; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px;">📋 ${clientData.clientName}</h2>
                 </div>
-            </div>
-            
-            <div id="receivables-metrics">
-                <div class="metrics-grid" style="display: flex; gap: 10px; width: 100%;">
-                    <div class="metric-box desktop-only" style="flex: 1;">
-                        <div class="title">Facturas Pendientes</div>
-                        <div class="value">${clientData.invoiceCount}</div>
-                    </div>
-                    <div class="metric-box" style="flex: 1;">
-                        <div class="title">Total Pendiente ($)</div>
-                        <div class="value" style="color: #ffffff;">$ ${fmt(clientData.totalDebt)}</div>
-                    </div>
-                    <div class="metric-box" style="flex: 1;">
-                        <div class="title">Total Pendiente (Bs)</div>
-                        <div class="value" style="color: #ffffff;">Bs. ${fmt(clientData.totalDebt * currentBcvRate)}</div>
+
+                <!-- Centro: Métricas (Máximo 750px) -->
+                <div style="width: 100%; max-width: 750px; flex-shrink: 0; display: flex; justify-content: center;">
+                    <div id="receivables-metrics" style="width: 100%;">
+                        <div class="metrics-grid" style="display: flex; gap: 10px; width: 100%; margin-bottom: 0;">
+                            <div class="metric-box desktop-only" style="flex: 1; height: 75px; box-sizing: border-box; padding: 10px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+                                <div class="title" style="font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">Facturas Pendientes</div>
+                                <div class="value" style="font-size: 18px; font-weight: bold; color: #ffffff;">${clientData.invoiceCount}</div>
+                            </div>
+                            <div class="metric-box" style="flex: 1; height: 75px; box-sizing: border-box; padding: 10px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+                                <div class="title" style="font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">Total Pendiente ($)</div>
+                                <div class="value" style="font-size: 18px; font-weight: bold; color: #ffffff;">$ ${fmt(clientData.totalDebt)}</div>
+                            </div>
+                            <div class="metric-box" style="flex: 1; height: 75px; box-sizing: border-box; padding: 10px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+                                <div class="title" style="font-size: 10px; color: #a0aec0; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">Total Pendiente (Bs)</div>
+                                <div class="value" style="font-size: 18px; font-weight: bold; color: #ffffff;">Bs. ${fmt(clientData.totalDebt * currentBcvRate)}</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
+
+                <!-- Derecha: Botón Pago Global -->
+                <div style="flex: 1; display: flex; justify-content: flex-end; flex-shrink: 0;">
+                    <button class="btn btn-primary" id="massPayBtn" style="width: 220px; height: 42px; padding: 0; font-weight: 700; font-size: 0.9rem; white-space: nowrap; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center;">💰 Cargar Pago Global</button>
+                </div>
+
             </div>
         </div>
 
-        <div class="desktop-only">
-            <div class="card" style="padding:0;overflow:visible;border-radius:12px;">
+        <div class="desktop-only" style="display: flex; justify-content: center; margin-top: 1rem;">
+            <div class="table-responsive-wrapper">
                 <div id="receivables-content">
-                    <table class="premium-table" style="margin-bottom:0;">
+                    <table class="premium-table" style="margin-bottom: 0; width: 100%;">
                         <thead>
                             <tr>
-                                <th class="sticky-th" style="position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-left-radius: 12px; width: 15%;">Correlativo</th>
+                                <th class="sticky-th" style="position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-left-radius: 12px; width: 17%;">Correlativo</th>
                                 <th class="sticky-th" style="position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); width: 15%;">Fecha</th>
-                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); width: 15%;">Monto ($)</th>
-                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); width: 20%;">Monto (Bs)</th>
+                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); width: 18%;">Monto ($)</th>
+                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); width: 22%;">Monto (Bs)</th>
                                 <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); width: 10%;">Estado</th>
-                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-right-radius: 12px; width: 25%;">Acción</th>
+                                <th class="sticky-th" style="text-align: center; position: sticky; background: var(--surface); z-index: 10; border-bottom: 2px solid var(--border); border-top-right-radius: 12px; width: 18%;">Acción</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -425,9 +522,9 @@ function renderClientReceivables(clientData, container, backToMainCallback) {
                                         <span style="color: ${sale.status === 'credito' ? '#ef4444' : '#f59e0b'}; font-weight: bold; text-transform: uppercase; font-size: 0.85rem;">${sale.status}</span>
                                     </td>
                                     <td style="text-align: center;">
-                                        <div style="display: flex; gap: 0.4rem; justify-content: center;">
-                                            <button class="btn btn-outline print-invoice-btn" data-sale-id="${sale.id}" style="width: auto; padding: 4px 12px; font-size: 12px;" title="Ver Factura">📄 Ver Factura</button>
-                                            <button class="btn btn-primary pay-btn" data-sale-id="${sale.id}" style="width: auto; padding: 4px 12px; font-size: 12px;">Cargar Pago</button>
+                                        <div style="display: flex; gap: 0.5rem; justify-content: center;">
+                                            <button class="btn btn-outline print-invoice-btn" data-sale-id="${sale.id}" style="width: 55px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center;" title="Ver Factura">📄</button>
+                                            <button class="btn btn-outline pay-btn" data-sale-id="${sale.id}" style="width: 55px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text-main);" title="Cargar Pago">💲</button>
                                         </div>
                                     </td>
                                 </tr>
@@ -539,6 +636,39 @@ function renderClientReceivables(clientData, container, backToMainCallback) {
             
             /* Forzar fondo oscuro en las opciones del select */
             .form-control option { background: #1a202c; color: #ffffff; }
+
+            /* --- ESTILOS PARA LIMITAR TABLA DE DETALLE A 750PX --- */
+            .table-responsive-wrapper {
+                width: 100%;
+                max-width: 750px;
+                overflow-x: clip;
+                background-color: var(--surface);
+                border: 1px solid var(--border);
+                border-radius: 12px;
+                box-shadow: var(--shadow-md);
+                padding: 1rem;
+                box-sizing: border-box;
+            }
+            .table-responsive-wrapper table {
+                width: 100% !important;
+                table-layout: fixed !important;
+            }
+            .table-responsive-wrapper table th,
+            .table-responsive-wrapper table td {
+                padding: 10px 4px !important;
+                font-size: 0.75rem !important;
+                word-wrap: break-word;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .table-responsive-wrapper table th {
+                white-space: nowrap !important;
+                font-size: 0.7rem !important;
+            }
+            .table-responsive-wrapper table th.sticky-th {
+                background-color: var(--surface) !important;
+                z-index: 10;
+            }
         </style>
     `;
 
@@ -554,7 +684,11 @@ function renderClientReceivables(clientData, container, backToMainCallback) {
         const topSticky = container.querySelector('#receivablesTopSticky');
         if (topSticky) {
             const h = topSticky.offsetHeight - 12;
-            container.querySelectorAll('.sticky-th').forEach(th => th.style.top = h + 'px');
+            container.querySelectorAll('.sticky-th').forEach(th => {
+                th.style.top = h + 'px';
+                th.style.position = 'sticky';
+                th.style.zIndex = '20';
+            });
         }
     }, 50);
 
