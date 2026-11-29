@@ -655,7 +655,9 @@ export function renderSales(container, preSelectedClient = null) {
         const isVueltoPending = currentChangeUSD > 0.009;
         const isRestaPending = currentRemainingUSD > 0.009;
         const isFullyPaid = !isVueltoPending && !isRestaPending;
-        const saleStatus = container.querySelector('#saleStatus')?.value || (payments.length === 0 ? 'contado' : 'abono');
+        const isGenericClient = selectedClient && selectedClient.id === 'GENERICO';
+        const rawSaleStatus = container.querySelector('#saleStatus')?.value || (payments.length === 0 ? 'contado' : 'abono');
+        const saleStatus = (isGenericClient && settings.type !== 'presupuesto') ? 'contado' : rawSaleStatus;
 
         // Responsive classes logic
         const isMobileStep1 = currentMobileStep === 1 ? 'block' : 'hidden lg:block';
@@ -1412,10 +1414,18 @@ export function renderSales(container, preSelectedClient = null) {
         });
         container.querySelector('#saleStatus')?.addEventListener('change', (e) => {
             const newStatus = e.target.value;
-            if ((newStatus === 'abono' || newStatus === 'credito') && selectedClient && selectedClient.id === 'GENERICO') {
-                selectedClient = null;
-            } else if (newStatus === 'contado' && settings.type === 'venta' && !selectedClient) {
-                selectedClient = CLIENTE_GENERICO;
+
+            if (newStatus === 'abono' || newStatus === 'credito') {
+                // Si elige crédito/abono, quitamos al cliente genérico para obligar a buscar uno real
+                if (selectedClient && selectedClient.id === 'GENERICO') {
+                    selectedClient = null;
+                    showToast("Seleccione un cliente para ventas a Crédito/Abono", true);
+                }
+            } else if (newStatus === 'contado') {
+                // Si vuelve a contado y no hay cliente, ponemos al Genérico
+                if (!selectedClient && settings.type === 'venta') {
+                    selectedClient = CLIENTE_GENERICO;
+                }
             }
             render();
         });
@@ -1613,11 +1623,21 @@ export function renderSales(container, preSelectedClient = null) {
         };
 
         const handleFinishSale = () => {
+            if (!cart || cart.length === 0) {
+                showCustomAlert("Error", "El carrito está vacío. No se puede procesar una venta sin productos.");
+                return;
+            }
             if (!selectedClient) {
                 showToast("Debe seleccionar un cliente primero", true);
                 return;
             }
-            const status = container.querySelector('#saleStatus')?.value || 'contado';
+            const statusSelect = container.querySelector('#saleStatus');
+            const status = statusSelect?.value || 'contado';
+            // Validación de seguridad
+            if (selectedClient && selectedClient.id === 'GENERICO' && (status === 'credito' || status === 'abono')) {
+                showCustomAlert("Error", "El Cliente Genérico solo puede tener ventas de Contado. Seleccione un cliente real.");
+                return;
+            }
             if ((status === 'contado' || status === 'abono') && payments.length === 0 && settings.type !== 'presupuesto' && settings.type !== 'pedido') {
                 showToast("Debe registrar al menos un pago", true);
                 return;
@@ -2723,8 +2743,13 @@ export function renderSales(container, preSelectedClient = null) {
     }
 
     async function processSale(remainingUSD) {
+        if (!cart || cart.length === 0) {
+            showCustomAlert("Error", "El carrito está vacío. No se puede procesar una venta sin productos.");
+            return;
+        }
         if (!selectedClient) { showNotification("Debe seleccionar un cliente."); return; }
-        const status = container.querySelector('#saleStatus').value;
+        const statusSelect = container.querySelector('#saleStatus');
+        const status = statusSelect ? statusSelect.value : 'contado';
 
         const isPresupuesto = settings.type === 'presupuesto';
         const isPedido = settings.type === 'pedido';
@@ -2735,7 +2760,7 @@ export function renderSales(container, preSelectedClient = null) {
                 return;
             }
             if (status === 'credito' || status === 'abono') {
-                showNotification("⚠️ El cliente Genérico solo es válido para ventas al Contado.", "error");
+                showCustomAlert("Error", "El Cliente Genérico solo puede tener ventas de Contado. No se puede guardar a Crédito.");
                 return;
             }
         }
@@ -2779,6 +2804,38 @@ export function renderSales(container, preSelectedClient = null) {
             finishBtn.textContent = isPresupuesto ? 'Generando...' : isPedido ? 'Guardando...' : 'Procesando...';
 
             try {
+                // Validaciones críticas previas al guardado en Firebase
+                if (selectedClient && selectedClient.id === 'GENERICO') {
+                    const currentStatusSelect = container.querySelector('#saleStatus');
+                    if (currentStatusSelect && (currentStatusSelect.value === 'credito' || currentStatusSelect.value === 'abono')) {
+                        showCustomAlert("Error", "El Cliente Genérico solo puede tener ventas de Contado. No se puede guardar a Crédito.");
+                        finishBtn.disabled = false;
+                        finishBtn.textContent = isPresupuesto ? 'PRESUPUESTO' : 'FINALIZAR';
+                        return;
+                    }
+                }
+
+                if (!cart || cart.length === 0) {
+                    showCustomAlert("Error", "El carrito está vacío. No se puede procesar una venta sin productos.");
+                    finishBtn.disabled = false;
+                    finishBtn.textContent = isPresupuesto ? 'PRESUPUESTO' : 'FINALIZAR';
+                    return;
+                }
+
+                const saleItems = cart.map(item => ({
+                    id: item.id,
+                    name: item.name,
+                    qty: item.qty,
+                    price: item.price,
+                    total: item.total,
+                    unitContent: item.unitContent || 1,
+                    realQty: item.realQty || item.qty,
+                    sellUnit: item.sellUnit || item.baseUnit || 'Unidad',
+                    baseUnit: item.baseUnit || 'Unidad',
+                    baseCostUSD: item.baseCostUSD || 0,
+                    extras: item.extras || []
+                }));
+
                 const subtotalUSD_original = cart.reduce((sum, item) => sum + item.total, 0);
                 const totalCostUSD = cart.reduce((sum, item) => sum + ((item.baseCostUSD || 0) * (item.realQty || item.qty * (item.unitContent || 1))), 0);
                 const profitUSD = subtotalUSD_original - totalCostUSD;
@@ -2894,7 +2951,7 @@ export function renderSales(container, preSelectedClient = null) {
                     if (isEditingPedido) {
                         saleRef = doc(db, "businesses", businessId, "sales", convertingBudgetId);
                         transaction.set(saleRef, {
-                            items: cart,
+                            items: saleItems,
                             subtotalUSD: subtotalUSD_original,
                             totalCostUSD: totalCostUSD,
                             profitUSD: profitUSD,
@@ -2916,7 +2973,7 @@ export function renderSales(container, preSelectedClient = null) {
                         saleRef = doc(collection(db, "businesses", businessId, "sales"));
                         transaction.set(saleRef, {
                             correlative: correlative,
-                            items: cart,
+                            items: saleItems,
                             subtotalUSD: subtotalUSD_original,
                             totalCostUSD: totalCostUSD,
                             profitUSD: profitUSD,
@@ -3014,7 +3071,7 @@ export function renderSales(container, preSelectedClient = null) {
                 const newSaleObj = {
                     id: txnResult?.saleId || ('sale_' + Date.now()),
                     correlative: txnResult?.correlative || '',
-                    items: [...cart],
+                    items: saleItems,
                     subtotalUSD: subtotalUSD_original,
                     totalCostUSD: totalCostUSD,
                     profitUSD: profitUSD,
