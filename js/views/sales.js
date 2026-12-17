@@ -2,7 +2,7 @@ import { auth, db } from '../services/firebase.js';
 import { toTitleCase, showNotification, formatDateToDDMMYYYY } from '../utils.js';
 import { doc, setDoc, getDocs, getDoc, updateDoc, collection, query, orderBy, where, addDoc, serverTimestamp, runTransaction, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
 import { renderClients } from './clients.js';
-import { showPaymentModal, showCustomAlert } from './receivables.js';
+import { showPaymentModal as showReceivablePaymentModal, showMassPaymentModal as showReceivableMassPaymentModal, showCustomAlert } from './receivables.js';
 import { updateWalletBalance } from '../services/wallet.js';
 
 export function renderSales(container, preSelectedClient = null) {
@@ -108,25 +108,57 @@ export function renderSales(container, preSelectedClient = null) {
     let dailySales = [];
     let dailyPayments = [];
     let allPedidos = [];
-    
-    let today = new Date();
-    let selectedPedidoDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    let selectedOrderStatusFilter = 'Todos';
+    let ordersSearchTerm = '';
+    const getToday = () => new Date().toLocaleDateString('sv-SE');
+    let productionStartDate = getToday();
+    let productionEndDate = getToday();
 
-    let stores = [];
+    const getPaymentUSD = (p) => {
+        if (!p) return 0;
+        if (p.currency === 'USD') return parseFloat(p.amount || 0);
+        const rate = parseFloat(p.rate || p.bcvRate || bcvRate || 1);
+        return parseFloat(p.amount || 0) / (rate || 1);
+    };
+
+    const escapeHtml = (str) => String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const normalizeText = (str) => String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+
+    const getProductionIconSvg = (size = 22) => `
+        <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7.2" cy="5.2" r="2" />
+            <path d="M3.5 13.5v-2.2a2.8 2.8 0 0 1 2.8-2.8h.8l2.6 2.8h1.5" />
+            <rect x="11.5" y="7.5" width="4.2" height="4.2" rx="0.6" />
+            <rect x="17.3" y="7.5" width="4.2" height="4.2" rx="0.6" />
+            <rect x="2" y="14.5" width="20" height="5" rx="2.5" />
+            <circle cx="5.2" cy="17" r="0.8" fill="currentColor" />
+            <circle cx="9.7" cy="17" r="0.8" fill="currentColor" />
+            <circle cx="14.3" cy="17" r="0.8" fill="currentColor" />
+            <circle cx="18.8" cy="17" r="0.8" fill="currentColor" />
+        </svg>
+    `;
+
     const businessId = localStorage.getItem('businessId');
-    const role = localStorage.getItem('userRole');
-    const storeId = role === 'admin' ? null : localStorage.getItem('storeId');
-    const userEmail = localStorage.getItem('userEmail');
+    const role = 'admin';
+    const storeId = null;
+    const userEmail = (localStorage.getItem('userEmail') || auth.currentUser?.email || '').trim().toLowerCase();
     const cachedName = userEmail ? localStorage.getItem(`userName_${userEmail}`) : null;
-    const currentEmployeeName = cachedName || 'Admin';
-    const storeName = role === 'admin' ? 'Almacén General' : (localStorage.getItem('storeName') || 'Sucursal');
+    const currentEmployeeName = localStorage.getItem('employeeName') || cachedName || 'Administrador';
+    const storeName = 'Almacén General';
 
     const fmt = (n) => {
         const val = parseFloat(n || 0);
         return isNaN(val) ? '0,00' : val.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     };
-    const getToday = () => new Date().toLocaleDateString('sv-SE');
 
 
     async function loadData() {
@@ -138,16 +170,12 @@ export function renderSales(container, preSelectedClient = null) {
         }
         
         try {
-            const todayStr = new Date().toLocaleDateString('sv-SE');
-            const getShiftStart = () => {
-                const shiftStartStr = localStorage.getItem('shiftStartTime');
-                if (shiftStartStr) return new Date(shiftStartStr);
+            const getStartOfDay = () => {
                 const todayStart = new Date();
                 todayStart.setHours(0, 0, 0, 0);
                 return todayStart;
             };
-            const shiftStart = getShiftStart();
-            const localStoreId = localStorage.getItem('storeId');
+            const shiftStart = getStartOfDay();
 
             // Arreglo de promesas para ejecutar en paralelo y ahorrar tiempo de carga
             const promises = [];
@@ -159,87 +187,38 @@ export function renderSales(container, preSelectedClient = null) {
                 return prods;
             }));
 
-            // 1: Local Inventory (if employee)
-            if (role === 'employee' && localStoreId) {
-                promises.push(getDocs(collection(db, "businesses", businessId, "stores", localStoreId, "inventory"))
-                    .then(snap => {
-                        const storeStockMap = {};
-                        snap.forEach(doc => storeStockMap[doc.id] = doc.data().qty || 0);
-                        return storeStockMap;
-                    })
-                    .catch(e => {
-                        console.warn("No se pudo cargar inventario local:", e.message);
-                        return {};
-                    })
-                );
-            } else {
-                promises.push(Promise.resolve(null));
-            }
-
-            // 2: Clients
+            // 1: Clients
             promises.push(getDocs(collection(db, "businesses", businessId, "clients")).then(snap => {
                 const clis = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
                 clis.sort((a, b) => String(a.fullName || '').localeCompare(String(b.fullName || '')));
                 return clis;
             }));
 
-            // 3: Stores (if admin)
-            if (role === 'admin') {
-                promises.push(getDocs(collection(db, "businesses", businessId, "stores")).then(snap => {
-                    const sts = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                    sts.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-                    return sts;
-                }));
-            } else {
-                promises.push(Promise.resolve(null));
-            }
-
-            // 4: Daily Sales (filtradas por el inicio del turno actual)
+            // 2: Daily Sales (filtradas por el día actual y usuario logueado)
             let qSales = query(collection(db, "businesses", businessId, "sales"), where("createdAt", ">=", shiftStart));
             promises.push(getDocs(qSales).then(snap => {
                 let s = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                return s.filter(sale => sale.employeeEmail === userEmail);
+                return s.filter(sale => (sale.employeeEmail || '').trim().toLowerCase() === userEmail);
             }));
 
-            // 5: Payments (filtrados por el inicio del turno actual)
+            // 3: Payments (filtrados por el día actual)
             let pq = query(collection(db, "businesses", businessId, "payments"), where("createdAt", ">=", shiftStart));
             promises.push(getDocs(pq).then(snap => snap.docs.map(doc => ({ id: doc.id, ...doc.data() }))));
 
-            // 6: Pedidos
-            let qPed = query(collection(db, "businesses", businessId, "sales"), where("deliveryDate", "==", selectedPedidoDate));
-            promises.push(getDocs(qPed).then(snap => {
-                let p = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                p = p.filter(s => s.employeeEmail === userEmail);
-                return p;
-            }).catch(async e => {
-                let qFallback = query(collection(db, "businesses", businessId, "sales"), where("isOrder", "==", true));
-                const snap = await getDocs(qFallback);
-                let p = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                p = p.filter(s => s.employeeEmail === userEmail);
-                return p.filter(s => s.deliveryDate === selectedPedidoDate);
-            }));
+            // 4: Pedidos (todos los pedidos con estado "Por Entregar", sin filtrar por fecha ni usuario)
+            promises.push(loadPedidos());
 
             // Esperar que todas las peticiones terminen SIMULTANEAMENTE
-            const [prodsRes, storeStockMap, clisRes, stsRes, allSales, allPayments, pedidosRes] = await Promise.all(promises);
+            const [prodsRes, clisRes, allSales, allPayments, pedidosRes] = await Promise.all(promises);
 
             // Asignar variables globales
             products = prodsRes || [];
             clients = clisRes || [];
-            if (stsRes) stores = stsRes;
             allPedidos = pedidosRes || [];
 
-            // Merge local inventory
-            if (role === 'employee' && storeStockMap) {
-                products = products.map(p => ({
-                    ...p,
-                    stockGeneral: storeStockMap[p.id] !== undefined ? storeStockMap[p.id] : (p.stockGeneral ?? p.stock ?? 0)
-                }));
-            }
-
-            // Process Daily Sales
-            const activeStoreId = role === 'admin' ? 'general' : (localStorage.getItem('storeId') || 'general');
+            // Process Daily Sales (siempre filtradas por el usuario logueado)
             const fetchedSales = (allSales || []).filter(sale => {
-                return role === 'admin' || sale.employeeEmail === userEmail;
+                return (sale.employeeEmail || '').trim().toLowerCase() === userEmail;
             }).map(sale => {
                 const salePayments = (allPayments || []).filter(p => p.saleId === sale.id);
                 const methods = [...new Set(salePayments.map(p => {
@@ -264,7 +243,7 @@ export function renderSales(container, preSelectedClient = null) {
                 }
             });
 
-            dailyPayments = (allPayments || []).filter(p => role === 'admin' || p.employeeEmail === userEmail);
+            dailyPayments = (allPayments || []).filter(p => (p.employeeEmail || '').trim().toLowerCase() === userEmail);
             dailySales = fetchedSales;
             dailySales.sort((a, b) => {
                 const getTime = (s) => s.createdAt?.seconds || (s.createdAt?.getTime ? Math.floor(s.createdAt.getTime()/1000) : 0);
@@ -302,17 +281,44 @@ export function renderSales(container, preSelectedClient = null) {
         }
     }
 
+    // Cargar todos los pedidos con estado "Por Entregar" sin importar fecha ni usuario
+    async function loadPedidos() {
+        const currentBusinessId = localStorage.getItem('businessId');
+        if (!currentBusinessId) return [];
+        try {
+            const qPed = query(
+                collection(db, "businesses", currentBusinessId, "sales"),
+                where("orderStatus", "==", "Por Entregar")
+            );
+            const snap = await getDocs(qPed);
+            allPedidos = snap.docs
+                .map(d => ({ id: d.id, ...d.data() }))
+                .filter(p => p.orderStatus === 'Por Entregar');
+            return allPedidos;
+        } catch (e) {
+            console.warn("Fallback al cargar pedidos:", e);
+            try {
+                const qFallback = query(
+                    collection(db, "businesses", currentBusinessId, "sales"),
+                    where("isOrder", "==", true)
+                );
+                const snap = await getDocs(qFallback);
+                allPedidos = snap.docs
+                    .map(d => ({ id: d.id, ...d.data() }))
+                    .filter(p => p.orderStatus === 'Por Entregar' || (!p.orderStatus && p.status === 'pedido'));
+                return allPedidos;
+            } catch (err) {
+                console.error("Error cargando pedidos:", err);
+                return [];
+            }
+        }
+    }
+
     async function fetchDailySales() {
         const businessId = localStorage.getItem('businessId');
         if (!businessId) return;
-        const shiftStartStr = localStorage.getItem('shiftStartTime');
-        let shiftStart;
-        if (shiftStartStr) {
-            shiftStart = new Date(shiftStartStr);
-        } else {
-            shiftStart = new Date();
-            shiftStart.setHours(0, 0, 0, 0);
-        }
+        const shiftStart = new Date();
+        shiftStart.setHours(0, 0, 0, 0);
         try {
             const qSales = query(collection(db, "businesses", businessId, "sales"), where("createdAt", ">=", shiftStart));
             const pq = query(collection(db, "businesses", businessId, "payments"), where("createdAt", ">=", shiftStart));
@@ -323,7 +329,7 @@ export function renderSales(container, preSelectedClient = null) {
             const allPayments = paymentsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
             
             const freshSales = (allSales || []).filter(sale => {
-                return role === 'admin' || sale.employeeEmail === userEmail;
+                return (sale.employeeEmail || '').trim().toLowerCase() === userEmail;
             }).map(sale => {
                 const salePayments = (allPayments || []).filter(p => p.saleId === sale.id);
                 const methods = [...new Set(salePayments.map(p => {
@@ -347,7 +353,7 @@ export function renderSales(container, preSelectedClient = null) {
                 }
             });
 
-            dailyPayments = (allPayments || []).filter(p => role === 'admin' || p.employeeEmail === userEmail);
+            dailyPayments = (allPayments || []).filter(p => (p.employeeEmail || '').trim().toLowerCase() === userEmail);
             dailySales = freshSales;
             dailySales.sort((a, b) => {
                 const timeA = a.createdAt?.seconds || (a.createdAt?.getTime ? Math.floor(a.createdAt.getTime()/1000) : 0);
@@ -457,6 +463,8 @@ export function renderSales(container, preSelectedClient = null) {
             renderHistoryView();
         } else if (currentView === 'orders') {
             renderOrdersView();
+        } else if (currentView === 'production') {
+            renderProductionView();
         } else {
             renderSingleView();
         }
@@ -636,7 +644,7 @@ export function renderSales(container, preSelectedClient = null) {
         let actualVueltoBS = 0;
         
         payments.forEach(p => {
-            const amountInUSD = p.currency === 'USD' ? p.amount : p.amount / p.rate;
+            const amountInUSD = getPaymentUSD(p);
             netPaidUSD += amountInUSD;
             if (amountInUSD > 0) {
                 grossPaidUSD += amountInUSD;
@@ -675,27 +683,49 @@ export function renderSales(container, preSelectedClient = null) {
                 <!-- Main Content Area -->
                 <main class="flex-1 overflow-hidden bg-surface-dim ${mainIsVisible} flex-col">
                     <section class="flex-1 flex flex-col overflow-hidden">
-                        <div class="flex px-container-margin pt-sm pb-sm mb-sm justify-between items-center shrink-0" style="min-height: 60px;">
-                            <div class="hidden lg:flex items-center flex-stack-mobile" style="gap: 0.5rem; flex: 1;">
+                        <div class="flex px-container-margin pt-sm pb-sm mb-sm justify-between items-center gap-3 shrink-0" style="min-height: 60px;">
+                            <div class="hidden lg:flex items-center shrink-0" style="gap: 0.45rem;">
                                 <button id="backToDashboardBtn2" class="btn btn-outline flex-shrink-0" style="height: 38px; width: auto; font-size: 0.85rem; padding: 0 1rem; white-space: nowrap;">← Volver</button>
-                                <h2 class="flex-shrink-0" style="font-size: 1.5rem; font-weight: 800; color: var(--primary); margin: 0; white-space: nowrap; display: flex; align-items: center; gap: 0.5rem; margin-right: 0.5rem;">🛒 Ventas</h2>
-                                <button id="viewHistoryBtn" class="btn btn-primary" style="width: auto; flex: none; font-weight: 700; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 0.75rem; font-size: 0.85rem; gap: 0.4rem;">
-                                    <span class="material-symbols-outlined" style="font-size: 16px;">calendar_today</span>
-                                    Ventas del Día
+                                <h2 class="flex-shrink-0" style="font-size: 1.5rem; font-weight: 800; color: var(--primary); margin: 0; white-space: nowrap; display: flex; align-items: center; gap: 0.5rem; margin-right: 0.25rem;">🛒 Ventas</h2>
+                                <button id="viewHistoryBtn" class="btn btn-outline flex-shrink-0" title="Ventas del Día" aria-label="Ventas del Día" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;">
+                                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <circle cx="6.2" cy="5.5" r="3.3" />
+                                        <path d="M6.2 4.1v2.8M5.4 4.8l.8-.7" />
+                                        <path d="M3 13l4-3.5 3 2 5-4.5 2.5 2L21 5" />
+                                        <path d="M18 5h3v3" />
+                                        <path d="M4 20v-2M8 20v-4M12 20v-5M16 20v-7M20 20v-9" />
+                                    </svg>
                                 </button>
-                                <button id="viewReceivablesBtn" class="btn btn-outline" style="width: auto; flex: none; font-weight: 700; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 0.75rem; font-size: 0.85rem; gap: 0.4rem;">
-                                    Ctas. x Cobrar
+                                <button id="viewReceivablesBtn" class="btn btn-outline flex-shrink-0" title="Cuentas por Cobrar" aria-label="Cuentas por Cobrar" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;">
+                                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M17.5 9.5A5 5 0 1 0 8.5 9.5" />
+                                        <path d="M7.2 8.2l1.3 1.6 1.7-.9" />
+                                        <path d="M13 5.2v5.6" />
+                                        <path d="M14.3 6.4c0-.6-.6-1-1.3-1s-1.3.4-1.3 1 .6.9 1.3 1.1 1.3.5 1.3 1.1-.6 1-1.3 1-1.3-.4-1.3-1" />
+                                        <path d="M3 16h3.5l2.3 1.3h4.2a1.3 1.3 0 0 1 0 2.6H9.2" />
+                                        <path d="M6.5 19.9l4.8 1.1h6.5l3.2-2.2a1.2 1.2 0 0 0-1.4-1.9L16 18.8" />
+                                    </svg>
                                 </button>
-                                <button id="viewBudgetsBtn" class="btn btn-outline" style="width: auto; flex: none; font-weight: 700; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 0.75rem; font-size: 0.85rem; gap: 0.4rem;">
-                                    <span class="material-symbols-outlined" style="font-size: 16px;">request_quote</span>
-                                    Presupuestos
+                                <button id="viewBudgetsBtn" class="btn btn-outline flex-shrink-0" title="Presupuestos" aria-label="Presupuestos" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;">
+                                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <rect x="4" y="2.5" width="16" height="19" rx="2" />
+                                        <circle cx="9.2" cy="8.2" r="2" />
+                                        <path d="M9.2 5.2v1M9.2 10.2v1M6.2 8.2h1M11.2 8.2h1M7.1 6.1l.7.7M10.6 9.6l.7.7M11.3 6.1l-.7.7M7.8 9.6l-.7.7" />
+                                        <path d="M15.8 5.5v5.5M17.1 6.6c0-.6-.6-1-1.3-1s-1.3.4-1.3 1 .6.8 1.3 1 1.3.4 1.3 1-.6 1-1.3 1-1.3-.4-1.3-1" />
+                                        <path d="M7.5 14.5h9M7.5 17.5h9" />
+                                    </svg>
                                 </button>
-                                <button id="viewOrdersBtn" class="btn btn-outline" style="width: auto; flex: none; font-weight: 700; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 0.75rem; font-size: 0.85rem; gap: 0.4rem;">
-                                    <span class="material-symbols-outlined" style="font-size: 16px;">package</span>
-                                    Pedidos
+                                <button id="viewOrdersBtn" class="btn btn-outline flex-shrink-0" title="Pedidos" aria-label="Pedidos" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;">
+                                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M12.5 20H5.5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v5.5" />
+                                        <path d="M6.2 7.2l1 1 2-2M11 7.5h3M6.2 11.2l1 1 2-2M11 11.5h2.5M6.2 15.2l1 1 2-2" />
+                                        <path d="M12.5 13h2l1.2 5h5l1-3.5h-6.4" />
+                                        <circle cx="16.2" cy="20.2" r="1.1" />
+                                        <circle cx="20.2" cy="20.2" r="1.1" />
+                                    </svg>
                                 </button>
                             </div>
-                            <div class="flex items-center gap-2 w-full md:w-96">
+                            <div class="flex items-center gap-2 w-full lg:w-auto lg:flex-1 lg:max-w-xs lg:ml-auto">
                                 <button id="btnBackFromStep2" class="lg:hidden btn btn-icon material-symbols-outlined text-white hover:bg-white/10 rounded-full w-10 h-10 flex-shrink-0 flex items-center justify-center bg-surface-container-highest border border-outline-variant">arrow_back</button>
                                 <div class="relative flex items-center bg-surface-container-high rounded-xl px-md h-10 border border-outline-variant w-full">
                                     <span class="material-symbols-outlined text-outline">search</span>
@@ -894,7 +924,7 @@ export function renderSales(container, preSelectedClient = null) {
                             let walletUsed = false;
                             payments.forEach(px => {
                                 if (px.method === 'BILLETERA' && px.amount > 0) {
-                                    walletUsedUSD += (px.currency === 'USD' ? px.amount : px.amount / px.rate);
+                                    walletUsedUSD += getPaymentUSD(px);
                                     walletUsed = true;
                                 }
                             });
@@ -925,7 +955,7 @@ export function renderSales(container, preSelectedClient = null) {
                             const isElectronic = ['PAGO_MOVIL', 'TRANSFERENCIA', 'ZELLE', 'PAYPAL', 'BINANCE'].includes(activePayMethod);
                             
                             let totalPaid = 0;
-                            payments.forEach(px => totalPaid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                            payments.forEach(px => totalPaid += getPaymentUSD(px));
                             const actualRem = effectiveTotalUSD - totalPaid;
 
                             if (Math.abs(actualRem - lastActualRem) > 0.001) {
@@ -1243,8 +1273,9 @@ export function renderSales(container, preSelectedClient = null) {
             render();
         });
 
-        container.querySelector('#viewOrdersBtn')?.addEventListener('click', () => {
+        container.querySelector('#viewOrdersBtn')?.addEventListener('click', async () => {
             currentView = 'orders';
+            await loadPedidos();
             render();
         });
 
@@ -1266,8 +1297,9 @@ export function renderSales(container, preSelectedClient = null) {
             await fetchDailySales();
             render();
         });
-        container.querySelector('#mobileViewOrdersBtn')?.addEventListener('click', () => {
+        container.querySelector('#mobileViewOrdersBtn')?.addEventListener('click', async () => {
             currentView = 'orders';
+            await loadPedidos();
             render();
         });
 
@@ -1660,13 +1692,13 @@ export function renderSales(container, preSelectedClient = null) {
                     activePayMethod = btn.dataset.method;
                     if (activePayMethod === 'BILLETERA') {
                         let totalPaid = 0;
-                        payments.forEach(px => totalPaid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                        payments.forEach(px => totalPaid += getPaymentUSD(px));
                         let currRem = Math.max(0, effectiveTotalUSD - totalPaid);
                         
                         let walletUsedUSD = 0;
                         payments.forEach(px => {
                             if (px.method === 'BILLETERA' && px.amount > 0) {
-                                walletUsedUSD += (px.currency === 'USD' ? px.amount : px.amount / px.rate);
+                                walletUsedUSD += getPaymentUSD(px);
                             }
                         });
                         const availWalletUSD = selectedClient && selectedClient.id !== '0' && selectedClient.walletBalance ? (selectedClient.walletBalance - walletUsedUSD) : 0;
@@ -1761,7 +1793,7 @@ export function renderSales(container, preSelectedClient = null) {
 
             container.querySelector('#step4SaveWalletBtn')?.addEventListener('click', () => {
                 let totalP = 0;
-                payments.forEach(px => totalP += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                payments.forEach(px => totalP += getPaymentUSD(px));
                 const rem = effectiveTotalUSD - totalP;
                 const amount = -rem;
                 if (amount > 0) {
@@ -1783,7 +1815,7 @@ export function renderSales(container, preSelectedClient = null) {
             if (step4CurrSelect && step4ChangeInput) {
                 step4CurrSelect.addEventListener('change', (e) => {
                     let totalP = 0;
-                    payments.forEach(px => totalP += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                    payments.forEach(px => totalP += getPaymentUSD(px));
                     const rem = effectiveTotalUSD - totalP;
                     if (e.target.value === 'BS') {
                         step4ChangeInput.value = fmt(-rem * bcvRate);
@@ -2032,7 +2064,7 @@ export function renderSales(container, preSelectedClient = null) {
                     renderPaymentsList();
                     // update original remaining
                     let paid = 0;
-                    payments.forEach(px => paid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                    payments.forEach(px => paid += getPaymentUSD(px));
                     const newRem = Math.max(0, (includeOldDebt ? remainingUSD : remainingUSD) - paid);
                     updatePayMethods(newRem);
                 };
@@ -2052,7 +2084,7 @@ export function renderSales(container, preSelectedClient = null) {
                     }
                 });
                 let paid = 0;
-                payments.forEach(px => paid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                payments.forEach(px => paid += getPaymentUSD(px));
                 const rem = Math.max(0, remainingUSD - paid);
                 updatePayMethods(rem, true);
                 
@@ -2085,7 +2117,7 @@ export function renderSales(container, preSelectedClient = null) {
             let walletUsedUSD = 0;
             payments.forEach(px => {
                 if (px.method === 'BILLETERA' && px.amount > 0) {
-                    walletUsedUSD += (px.currency === 'USD' ? px.amount : px.amount / px.rate);
+                    walletUsedUSD += getPaymentUSD(px);
                 }
             });
             const availWalletUSD = selectedClient && selectedClient.id !== '0' && selectedClient.walletBalance ? (selectedClient.walletBalance - walletUsedUSD) : 0;
@@ -2172,7 +2204,7 @@ export function renderSales(container, preSelectedClient = null) {
             }
 
             let totalPaid = 0;
-            payments.forEach(px => totalPaid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+            payments.forEach(px => totalPaid += getPaymentUSD(px));
             const actualRem = remainingUSD - totalPaid;
             const changeSec = modal.querySelector('#changeSection');
             if (changeSec) {
@@ -2211,7 +2243,7 @@ export function renderSales(container, preSelectedClient = null) {
                 const amount = parseNum(payAmount.value);
                 
                 let paid = 0;
-                payments.forEach(px => paid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                payments.forEach(px => paid += getPaymentUSD(px));
                 const actualRem = remainingUSD - paid;
                 
                 // Si la deuda está saldada (ni debe, ni hay vuelto) y el monto actual es 0, completamos
@@ -2280,7 +2312,7 @@ export function renderSales(container, preSelectedClient = null) {
             renderPaymentsList();
         
             let paid = 0;
-            payments.forEach(px => paid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+            payments.forEach(px => paid += getPaymentUSD(px));
             const rem = Math.max(0, remainingUSD - paid);
 
             // Flow after adding payment
@@ -2343,7 +2375,7 @@ export function renderSales(container, preSelectedClient = null) {
                     modal.querySelector('#changeGivenUSD').value = '';
                     renderPaymentsList();
                     let totalPaid = 0;
-                    payments.forEach(px => totalPaid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                    payments.forEach(px => totalPaid += getPaymentUSD(px));
                     const actualRem = remainingUSD - totalPaid;
                     updatePayMethods(Math.max(0, actualRem), true);
                     
@@ -2364,7 +2396,7 @@ export function renderSales(container, preSelectedClient = null) {
         if (saveWalletBtn) {
             saveWalletBtn.onclick = () => {
                 let totalPaid = 0;
-                payments.forEach(px => totalPaid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+                payments.forEach(px => totalPaid += getPaymentUSD(px));
                 const actualRem = remainingUSD - totalPaid;
                 const amount = -actualRem;
                 if (amount > 0) {
@@ -2449,7 +2481,7 @@ export function renderSales(container, preSelectedClient = null) {
 
         renderPaymentsList();
         let initialPaid = 0;
-        payments.forEach(px => initialPaid += (px.currency === 'USD' ? px.amount : px.amount / px.rate));
+        payments.forEach(px => initialPaid += getPaymentUSD(px));
         updatePayMethods(Math.max(0, remainingUSD - initialPaid));
         
         // Initial focus on open
@@ -2841,10 +2873,7 @@ export function renderSales(container, preSelectedClient = null) {
                 const profitUSD = subtotalUSD_original - totalCostUSD;
                 const taxAmountUSD_original = taxConfig.enabled ? subtotalUSD_original * taxConfig.rate / 100 : 0;
                 const totalUSD_original = subtotalUSD_original + taxAmountUSD_original;
-                const paymentsTotalUSD = payments.reduce((sum, p) => {
-                    if (p.currency === 'USD') return sum + p.amount;
-                    return sum + (p.amount / bcvRate);
-                }, 0);
+                const paymentsTotalUSD = payments.reduce((sum, p) => sum + getPaymentUSD(p), 0);
 
                 // Determinar cuánto se paga realmente
                 // El total pagado se aplica primero a la venta actual
@@ -2881,7 +2910,6 @@ export function renderSales(container, preSelectedClient = null) {
 
                     // 1. PRIMERO: Realizar todas las LECTURAS (Solo si NO es presupuesto)
                     const prodSnaps = [];
-                    const storeSnaps = [];
 
                     if (!isPresupuesto) {
                         for (const item of cart) {
@@ -2891,35 +2919,19 @@ export function renderSales(container, preSelectedClient = null) {
                                 ref: prodRef,
                                 snap: await transaction.get(prodRef)
                             });
-
-                            if (storeId) {
-                                const storeInvRef = doc(db, "businesses", businessId, "stores", storeId, "inventory", item.id);
-                                storeSnaps.push({
-                                    itemId: item.id,
-                                    ref: storeInvRef,
-                                    snap: await transaction.get(storeInvRef)
-                                });
-                            }
                         }
                     }
 
                     // 2. SEGUNDO: Realizar todas las ESCRITURAS
                     
-                    // Actualizar Inventario (Solo si NO es presupuesto y NO es pedido)
+                    // Actualizar Inventario en Almacén General (Solo si NO es presupuesto y NO es pedido)
                     if (!isPresupuesto && !isPedido) {
                         for (const ps of prodSnaps) {
                             if (ps.snap.exists()) {
                                 const pData = ps.snap.data();
-                                if (storeId) {
-                                    const ss = storeSnaps.find(s => s.itemId === ps.item.id);
-                                    const currentStoreStock = (ss && ss.snap.exists()) ? (ss.snap.data().stock || 0) : 0;
-                                    const deductQty = ps.item.realQty || ps.item.qty;
-                                    transaction.set(ss.ref, { stock: currentStoreStock - deductQty }, { merge: true });
-                                } else {
-                                    const currentStock = pData.stockGeneral ?? pData.stock ?? 0;
-                                    const deductQty = ps.item.realQty || ps.item.qty;
-                                    transaction.update(ps.ref, { stockGeneral: currentStock - deductQty });
-                                }
+                                const currentStock = pData.stockGeneral ?? pData.stock ?? 0;
+                                const deductQty = ps.item.realQty || ps.item.qty;
+                                transaction.update(ps.ref, { stockGeneral: currentStock - deductQty });
                             }
                         }
                     }
@@ -3103,8 +3115,8 @@ export function renderSales(container, preSelectedClient = null) {
                 // --- Wallet Update ---
                 let netWalletChange = 0;
                 payments.forEach(p => {
-                    if (p.method === 'BILLETERA' || p.isWallet) {
-                        const amt = p.currency === 'USD' ? p.amount : p.amount / p.rate;
+                    if (!p.isOld && (p.method === 'BILLETERA' || p.isWallet)) {
+                        const amt = getPaymentUSD(p);
                         netWalletChange -= amt; // si es consumo amt es positivo, resta; si es abono (vuelto) amt es negativo, suma
                     }
                 });
@@ -3147,8 +3159,8 @@ export function renderSales(container, preSelectedClient = null) {
                 activePayMethod = '';
                 payAmountVal = '';
                 payRefVal = '';
-                // Update original budget status if applicable
-                if (convertingBudgetId && !isPresupuesto) {
+                // Update original budget/order status if applicable (no cerrar si solo se está editando un pedido)
+                if (convertingBudgetId && !isPresupuesto && !isPedido) {
                     const budgetRef = doc(db, "businesses", businessId, "sales", convertingBudgetId);
                     await updateDoc(budgetRef, { status: 'facturado', orderStatus: 'Facturado' });
                 }
@@ -3462,79 +3474,400 @@ export function renderSales(container, preSelectedClient = null) {
     }
 
     function renderOrdersView() {
-        const displayedPedidos = allPedidos.filter(p => 
-            p.orderStatus !== 'Facturado' && 
-            (selectedOrderStatusFilter === 'Todos' || p.orderStatus === selectedOrderStatusFilter || (!p.orderStatus && selectedOrderStatusFilter === 'Por Entregar'))
-        );
+        const getCreatedTimestamp = (p) => {
+            if (p.createdAt?.seconds) return p.createdAt.seconds;
+            if (p.createdAt?.toDate) return Math.floor(p.createdAt.toDate().getTime() / 1000);
+            if (p.createdAt instanceof Date) return Math.floor(p.createdAt.getTime() / 1000);
+            return 0;
+        };
+
+        // Agrupar pedidos "Por Entregar" por cliente y ordenar A-Z / Fecha Entrega descendente
+        const buildClientGroups = () => {
+            const term = normalizeText(ordersSearchTerm);
+            const pendingPedidos = allPedidos.filter(p =>
+                p.orderStatus === 'Por Entregar' || (!p.orderStatus && p.status === 'pedido')
+            );
+
+            const filtered = term
+                ? pendingPedidos.filter(p =>
+                    normalizeText(p.clientName).includes(term) ||
+                    normalizeText(p.correlative || p.id.slice(-6)).includes(term)
+                )
+                : pendingPedidos;
+
+            const groupsMap = new Map();
+            filtered.forEach(pedido => {
+                const displayClient = (pedido.clientName || 'Sin Cliente').trim();
+                const groupKey = pedido.clientId
+                    ? `id:${pedido.clientId}`
+                    : `name:${normalizeText(displayClient)}`;
+
+                if (!groupsMap.has(groupKey)) {
+                    groupsMap.set(groupKey, {
+                        groupKey,
+                        clientId: pedido.clientId || null,
+                        clientName: displayClient,
+                        pedidos: []
+                    });
+                }
+                groupsMap.get(groupKey).pedidos.push(pedido);
+            });
+
+            const groups = Array.from(groupsMap.values());
+            // Ordenar clientes alfabéticamente de A a la Z ignorando mayúsculas y acentos
+            groups.sort((a, b) => a.clientName.localeCompare(b.clientName, 'es', { sensitivity: 'base' }));
+
+            // Ordenar pedidos de cada cliente por fecha de entrega desde la más reciente hasta la más antigua
+            groups.forEach(group => {
+                group.pedidos.sort((a, b) => {
+                    const dateA = String(a.deliveryDate || '');
+                    const dateB = String(b.deliveryDate || '');
+                    if (dateA !== dateB) return dateB.localeCompare(dateA);
+                    return getCreatedTimestamp(b) - getCreatedTimestamp(a);
+                });
+            });
+
+            return groups;
+        };
+
         container.innerHTML = `
+            <style>
+                .orders-header-bar {
+                    padding: 0.5rem 1.25rem;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 0.75rem;
+                    justify-content: space-between;
+                    flex: none;
+                    margin: 0;
+                }
+                .orders-header-actions {
+                    display: flex;
+                    gap: 0.5rem;
+                    align-items: center;
+                    flex-wrap: nowrap;
+                    flex: 1;
+                    justify-content: flex-end;
+                }
+                .orders-search-input {
+                    flex: 1;
+                    width: 100%;
+                    max-width: 320px;
+                    min-width: 150px;
+                    height: 38px;
+                    padding: 0 0.85rem;
+                    border-radius: 10px;
+                    border: 1px solid var(--border);
+                    background: var(--background);
+                    color: var(--text-main);
+                    font-size: 0.85rem;
+                    font-family: inherit;
+                    outline: none;
+                    transition: border-color 0.2s, box-shadow 0.2s;
+                }
+                .orders-search-input:focus {
+                    border-color: var(--primary);
+                    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+                }
+                .orders-cards-wrap {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    gap: 0.85rem;
+                }
+                .orders-client-group {
+                    width: 100%;
+                    max-width: 850px;
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    border-left: 4px solid var(--primary);
+                    border-radius: 12px;
+                    margin: 0;
+                    overflow: hidden;
+                }
+                .orders-client-header {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    padding: 0.6rem 0.9rem;
+                    background: var(--background);
+                    border-bottom: 1px solid var(--border);
+                }
+                .orders-client-title {
+                    margin: 0;
+                    font-size: 0.95rem;
+                    font-weight: 800;
+                    color: var(--primary);
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .orders-client-count {
+                    font-size: 0.72rem;
+                    font-weight: 700;
+                    color: var(--text-muted);
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    padding: 0.12rem 0.55rem;
+                    border-radius: 999px;
+                    white-space: nowrap;
+                }
+                .orders-client-header-right {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    flex-shrink: 0;
+                    flex-wrap: wrap;
+                    justify-content: flex-end;
+                }
+                .orders-client-remaining {
+                    font-size: 0.74rem;
+                    font-weight: 700;
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    padding: 0.12rem 0.55rem;
+                    border-radius: 999px;
+                    white-space: nowrap;
+                }
+                .orders-table-wrap {
+                    width: 100%;
+                    overflow-x: auto;
+                }
+                .orders-table {
+                    width: 100%;
+                    border-collapse: collapse;
+                }
+                .orders-table th {
+                    padding: 0.45rem 0.45rem;
+                    text-align: center;
+                    font-size: 0.68rem;
+                    font-weight: 700;
+                    color: var(--text-muted);
+                    text-transform: uppercase;
+                    letter-spacing: 0.04em;
+                    border-bottom: 1px solid var(--border);
+                    white-space: nowrap;
+                }
+                .orders-table th:first-child,
+                .orders-table td:first-child {
+                    padding-left: 0.75rem;
+                }
+                .orders-table th:last-child,
+                .orders-table td:last-child {
+                    padding-right: 0.75rem;
+                }
+                .orders-table td {
+                    padding: 0.55rem 0.45rem;
+                    border-bottom: 1px solid var(--border);
+                    font-size: 0.82rem;
+                    color: var(--text-main);
+                    text-align: center;
+                    vertical-align: middle;
+                    white-space: nowrap;
+                }
+                .orders-table tbody tr:last-child td {
+                    border-bottom: none;
+                }
+                .order-date-btn {
+                    background: rgba(37, 99, 235, 0.1);
+                    color: var(--primary);
+                    border: 1px solid rgba(37, 99, 235, 0.25);
+                    border-radius: 8px;
+                    padding: 0.22rem 0.45rem;
+                    font-size: 0.76rem;
+                    font-weight: 700;
+                    cursor: pointer;
+                    display: inline-flex;
+                    flex-direction: column;
+                    align-items: center;
+                    margin: 0 auto;
+                    line-height: 1.15;
+                    font-family: inherit;
+                    transition: transform 0.12s, background-color 0.15s;
+                }
+                .order-date-btn:hover {
+                    background: rgba(37, 99, 235, 0.18);
+                }
+                .order-date-btn.overdue {
+                    background: rgba(239, 68, 68, 0.12);
+                    color: var(--danger);
+                    border-color: rgba(239, 68, 68, 0.35);
+                }
+                .order-date-btn.overdue:hover {
+                    background: rgba(239, 68, 68, 0.2);
+                }
+                .order-overdue-badge {
+                    font-size: 0.62rem;
+                    font-weight: 800;
+                    text-transform: uppercase;
+                    letter-spacing: 0.03em;
+                }
+                .order-row-overdue {
+                    background: rgba(239, 68, 68, 0.04);
+                }
+                .order-actions-group {
+                    display: inline-flex;
+                    gap: 0.25rem;
+                    justify-content: center;
+                    align-items: center;
+                }
+                .order-action-btn {
+                    width: 30px !important;
+                    height: 30px !important;
+                    min-width: 30px;
+                    padding: 0 !important;
+                    border-radius: 8px !important;
+                    display: inline-flex !important;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 0.85rem !important;
+                    line-height: 1;
+                }
+            </style>
             <div style="position: absolute; top: 0.75rem; bottom: 0.75rem; left: 0.75rem; right: 0.75rem; display: flex; flex-direction: column; gap: 8px; overflow: hidden;">
-                <div class="card" style="padding: 0.5rem 1.25rem; display: flex; align-items: center; gap: 1rem; justify-content: space-between; flex: none; margin: 0;">
+                <div class="card orders-header-bar">
                     <div class="flex items-center flex-stack-mobile" style="gap: 1rem;">
                         <button id="backToCartBtnOrders" class="btn btn-outline" style="height: 38px; width: auto; font-size: 0.85rem; padding: 0.5rem 1rem;">← Volver</button>
                         <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--primary); margin: 0;">📦 Pedidos</h2>
                     </div>
-                    
-                    <div style="display: flex; gap: 0.5rem; align-items: center;">
-                        <select id="orderStatusFilter" class="bg-surface-container-high border border-outline-variant text-on-surface" style="width: auto; padding: 0.3rem 0.6rem; font-size: 0.8rem; height: 38px; border-radius: 8px; outline: none; cursor: pointer;">
-                            <option value="Todos" ${selectedOrderStatusFilter === 'Todos' ? 'selected' : ''}>Todos los Estados</option>
-                            <option value="Por Entregar" ${selectedOrderStatusFilter === 'Por Entregar' ? 'selected' : ''}>Por Entregar</option>
-                            <option value="Entregado" ${selectedOrderStatusFilter === 'Entregado' ? 'selected' : ''}>Entregado</option>
-                        </select>
-                        <button id="productionTodayBtn" class="btn btn-primary" style="width: auto; padding: 0.35rem 0.7rem; font-size: 0.8rem; background: var(--secondary); border-color: var(--secondary);">👨‍🍳 PRODUCCIÓN HOY</button>
-                        <input type="text" id="orderDateFilter" class="bg-surface-container-high border border-outline-variant text-on-surface" style="width: auto; padding: 0.3rem 0.6rem; font-size: 0.8rem; height: 38px; border-radius: 8px;" value="${selectedPedidoDate}">
-                        <button id="refreshOrdersBtn" class="btn btn-outline" style="width: auto; padding: 0.35rem 0.7rem; font-size: 0.8rem;">🔄 Actualizar</button>
+
+                    <div class="orders-header-actions">
+                        <button
+                            id="openProductionBtn"
+                            class="btn btn-outline flex-shrink-0"
+                            title="Producción"
+                            aria-label="Producción"
+                            style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;"
+                        >
+                            ${getProductionIconSvg(22)}
+                        </button>
+                        <input
+                            type="search"
+                            id="orderSearchInput"
+                            class="orders-search-input"
+                            placeholder="🔍 Buscar cliente o correlativo..."
+                            value="${escapeHtml(ordersSearchTerm)}"
+                            autocomplete="off"
+                        >
                     </div>
                 </div>
 
-                <div class="card" style="flex: 1; overflow-y: auto; padding: 0.75rem 1.25rem; margin: 0;">
-                    ${displayedPedidos.length === 0 
-                        ? '<p class="text-muted" style="text-align: center; padding: 3rem;">No hay pedidos para esta fecha.</p>'
-                        : `
-                        <table style="width: 100%; border-collapse: collapse;">
+                <div id="ordersListContainer" class="card" style="flex: 1; overflow-y: auto; padding: 0.75rem 1.25rem; margin: 0;"></div>
+            </div>
+
+            <!-- Detail Modal -->
+            <div id="saleDetailModal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 2000; align-items: center; justify-content: center; padding: 1rem;">
+                <div class="card" style="width: 100%; max-width: 600px; max-height: 90vh; overflow-y: auto; padding: 2rem; position: relative;">
+                    <button id="closeDetailBtn" style="position: absolute; top: 1rem; right: 1rem; background: none; border: none; font-size: 1.5rem; cursor: pointer; color: var(--text-main);">✕</button>
+                    <div id="modalContent"></div>
+                </div>
+            </div>
+        `;
+
+        const findPedidoById = (id) => allPedidos.find(p => p.id === id);
+
+        const renderOrdersList = () => {
+            const listEl = container.querySelector('#ordersListContainer');
+            if (!listEl) return;
+
+            const groups = buildClientGroups();
+            const todayStr = getToday();
+
+            if (groups.length === 0) {
+                const emptyMsg = ordersSearchTerm.trim()
+                    ? `No se encontraron pedidos por entregar para "${escapeHtml(ordersSearchTerm.trim())}".`
+                    : 'No hay pedidos por entregar.';
+                listEl.innerHTML = `<p class="text-muted" style="text-align: center; padding: 3rem;">${emptyMsg}</p>`;
+                return;
+            }
+
+            listEl.innerHTML = `<div class="orders-cards-wrap">${groups.map(group => {
+                const totalRemainingUSD = group.pedidos.reduce((acc, p) => {
+                    const t = parseFloat(p.totalUSD || 0);
+                    const paid = parseFloat(p.paidUSD || 0);
+                    const rem = (p.remainingUSD !== undefined && p.remainingUSD !== null)
+                        ? parseFloat(p.remainingUSD)
+                        : Math.max(0, t - paid);
+                    return acc + Math.max(0, rem);
+                }, 0);
+                const hasMultipleOrders = group.pedidos.length >= 2;
+                const remColor = totalRemainingUSD > 0.01 ? 'var(--danger)' : 'var(--success)';
+
+                return `
+                <div class="orders-client-group">
+                    <div class="orders-client-header">
+                        <h3 class="orders-client-title">👤 ${escapeHtml(group.clientName)}</h3>
+                        <div class="orders-client-header-right">
+                            <span class="orders-client-remaining" style="color: ${remColor};">Restante: $${fmt(totalRemainingUSD)}</span>
+                            ${hasMultipleOrders ? `<button type="button" class="btn btn-outline order-action-btn global-order-pay" data-group-key="${escapeHtml(group.groupKey)}" title="Cargar Pago Global" aria-label="Cargar Pago Global" ${totalRemainingUSD <= 0.01 ? 'disabled style="opacity: 0.4; cursor: not-allowed;"' : ''}>💲</button>` : ''}
+                            <span class="orders-client-count">${group.pedidos.length} ${group.pedidos.length === 1 ? 'pedido' : 'pedidos'}</span>
+                        </div>
+                    </div>
+                    <div class="orders-table-wrap">
+                        <table class="orders-table">
                             <thead>
-                                <tr style="position: sticky; top: -0.76rem; background: var(--surface-container, #1e293b); z-index: 10; border-bottom: 2px solid var(--border); text-align: left; font-size: 0.8rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">
-                                    <th style="padding: 0.45rem 0.75rem;">Correlativo</th>
-                                    <th style="padding: 0.45rem 0.75rem;">Cliente</th>
-                                    <th style="padding: 0.45rem 0.75rem;">Fecha Entrega</th>
-                                    <th style="padding: 0.45rem 0.75rem;">Monto</th>
-                                    <th style="padding: 0.45rem 0.75rem;">Abonado</th>
-                                    <th style="padding: 0.45rem 0.75rem;">Estado</th>
-                                    <th style="padding: 0.45rem 0.75rem; text-align: right;">Acciones</th>
+                                <tr>
+                                    <th>Fecha Entrega</th>
+                                    <th>Correlativo</th>
+                                    <th>Total ($)</th>
+                                    <th>Abonado ($)</th>
+                                    <th>Restante ($)</th>
+                                    <th>Estado</th>
+                                    <th>Acciones</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                ${displayedPedidos.map((pedido, idx) => {
-                                    const estadoColor = pedido.orderStatus === 'Entregado' ? '#10b981' : (pedido.orderStatus === 'Facturado' ? '#0ea5e9' : '#f59e0b');
+                                ${group.pedidos.map(pedido => {
+                                    const totalUSD = parseFloat(pedido.totalUSD || 0);
+                                    const paidUSD = parseFloat(pedido.paidUSD || 0);
+                                    const remainingUSD = pedido.remainingUSD !== undefined && pedido.remainingUSD !== null
+                                        ? parseFloat(pedido.remainingUSD)
+                                        : Math.max(0, totalUSD - paidUSD);
+                                    const isOverdue = Boolean(pedido.deliveryDate && pedido.deliveryDate < todayStr);
+                                    const formattedDate = pedido.deliveryDate
+                                        ? formatDateToDDMMYYYY(pedido.deliveryDate)
+                                        : 'Sin fecha';
+                                    const correlativeStr = escapeHtml(pedido.correlative || pedido.id.slice(-6).toUpperCase());
+                                    const currentStatus = pedido.orderStatus || 'Por Entregar';
+                                    const estadoColor = currentStatus === 'Entregado' ? '#10b981' : '#f59e0b';
+
                                     return `
-                                    <tr style="border-bottom: 1px solid var(--surface-container-high); transition: background 0.2s;">
-                                        <td style="padding: 0.75rem; font-weight: 600;">${pedido.correlative}</td>
-                                        <td style="padding: 0.75rem; font-weight: 500;">
-                                            ${pedido.clientName}
+                                    <tr class="${isOverdue ? 'order-row-overdue' : ''}">
+                                        <td>
+                                            <button
+                                                type="button"
+                                                class="order-date-btn ${isOverdue ? 'overdue' : ''}"
+                                                data-id="${escapeHtml(pedido.id)}"
+                                                title="Ver resumen del pedido"
+                                            >
+                                                <span>📅 ${formattedDate}</span>
+                                                ${isOverdue ? '<span class="order-overdue-badge">Atrasado</span>' : ''}
+                                            </button>
                                         </td>
-                                        <td style="padding: 0.75rem; font-weight: 500;">
-                                            ${pedido.deliveryDate ? pedido.deliveryDate.split('-').reverse().join('/') : ''}
+                                        <td style="font-weight: 600;">${correlativeStr}</td>
+                                        <td style="font-weight: 800;">$${fmt(totalUSD)}</td>
+                                        <td style="font-weight: 600; color: var(--success);">$${fmt(paidUSD)}</td>
+                                        <td style="font-weight: 700; color: ${remainingUSD > 0.01 ? 'var(--danger)' : 'var(--success)'};">$${fmt(remainingUSD)}</td>
+                                        <td>
+                                            <select
+                                                class="order-status-select"
+                                                data-id="${escapeHtml(pedido.id)}"
+                                                style="padding: 0.18rem 0.45rem; border-radius: 20px; font-size: 0.72rem; font-weight: 700; background-color: ${estadoColor}20; color: ${estadoColor}; border: 1px solid ${estadoColor}40; outline: none; cursor: pointer;"
+                                            >
+                                                <option value="Por Entregar" ${currentStatus === 'Por Entregar' ? 'selected' : ''}>Por Entregar</option>
+                                                <option value="Entregado" ${currentStatus === 'Entregado' ? 'selected' : ''}>Entregado</option>
+                                            </select>
                                         </td>
-                                        <td style="padding: 0.75rem; font-weight: 800;">$${fmt(pedido.totalUSD)}</td>
-                                        <td style="padding: 0.75rem; font-weight: 600; color: var(--success);">$${fmt(pedido.paidUSD)}</td>
-                                        <td style="padding: 0.75rem;">
-                                            ${pedido.orderStatus === 'Facturado' || pedido.orderStatus === 'Entregado' ? `
-                                                <span style="background: ${estadoColor}20; color: ${estadoColor}; padding: 0.2rem 0.6rem; border-radius: 20px; font-size: 0.75rem; font-weight: 700; border: 1px solid ${estadoColor}40;">
-                                                    ${pedido.orderStatus}
-                                                </span>
-                                            ` : `
-                                                <select class="order-status-select" data-index="${idx}" style="padding: 0.2rem 0.6rem; border-radius: 20px; font-size: 0.75rem; font-weight: 700; background-color: ${estadoColor}20; color: ${estadoColor}; border: 1px solid ${estadoColor}40; outline: none; cursor: pointer;">
-                                                    <option value="Por Entregar" ${pedido.orderStatus === 'Por Entregar' ? 'selected' : ''}>Por Entregar</option>
-                                                    <option value="Entregado" ${pedido.orderStatus === 'Entregado' ? 'selected' : ''}>Entregado</option>
-                                                </select>
-                                            `}
-                                        </td>
-                                        <td style="padding: 0.75rem; text-align: right;">
-                                            <div style="display: flex; gap: 0.4rem; justify-content: flex-end;">
-                                                <button class="btn btn-outline view-order-detail" data-index="${idx}" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" title="Ver Detalle">👁️ Ver Detalle</button>
-                                                <button class="btn btn-outline print-order" data-index="${idx}" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" title="Imprimir PDF">🖨️ Imprimir</button>
-                                                ${pedido.orderStatus !== 'Facturado' ? `<button class="btn btn-outline edit-order" data-index="${idx}" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" title="Editar">✏️ Editar</button>` : `<button class="btn btn-outline" disabled style="padding: 0.25rem 0.5rem; font-size: 0.75rem; opacity: 0.5; cursor: not-allowed; border-color: var(--border);" title="No disponible">✏️ Editar</button>`}
-                                                <button class="btn btn-outline delete-order" data-index="${idx}" style="padding: 0.25rem 0.5rem; font-size: 0.75rem; color: #ef4444; border-color: rgba(239, 68, 68, 0.4);" title="Eliminar">🗑️ Eliminar</button>
-                                                ${pedido.orderStatus !== 'Facturado' ? `<button class="btn btn-primary bill-order" data-index="${idx}" style="padding: 0.25rem 0.5rem; font-size: 0.75rem;" title="Facturar">🛒 Facturar</button>` : `<button class="btn" disabled style="padding: 0.25rem 0.5rem; font-size: 0.75rem; background-color: var(--surface-container-highest, rgba(255,255,255,0.05)); color: var(--text-muted); opacity: 0.5; cursor: not-allowed; border: 1px solid transparent;" title="Ya facturado">🛒 Facturar</button>`}
+                                        <td>
+                                            <div class="order-actions-group">
+                                                <button class="btn btn-outline order-action-btn view-order-detail" data-id="${escapeHtml(pedido.id)}" title="Ver Detalle" aria-label="Ver Detalle">👁️</button>
+                                                <button class="btn btn-outline order-action-btn print-order" data-id="${escapeHtml(pedido.id)}" title="Imprimir PDF" aria-label="Imprimir PDF">🖨️</button>
+                                                <button class="btn btn-outline order-action-btn edit-order" data-id="${escapeHtml(pedido.id)}" title="Editar" aria-label="Editar">✏️</button>
+                                                <button class="btn btn-outline order-action-btn delete-order" data-id="${escapeHtml(pedido.id)}" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.4);" title="Eliminar" aria-label="Eliminar">🗑️</button>
+                                                <button class="btn btn-outline order-action-btn add-order-payment" data-id="${escapeHtml(pedido.id)}" title="${remainingUSD <= 0.01 ? 'Pedido pagado en su totalidad' : 'Agregar Pago'}" aria-label="Agregar Pago" ${remainingUSD <= 0.01 ? 'disabled style="opacity: 0.4; cursor: not-allowed;"' : ''}>💲</button>
+                                                <button class="btn btn-outline order-action-btn bill-order" data-id="${escapeHtml(pedido.id)}" title="Facturar" aria-label="Facturar">🛒</button>
                                             </div>
                                         </td>
                                     </tr>
@@ -3542,27 +3875,226 @@ export function renderSales(container, preSelectedClient = null) {
                                 }).join('')}
                             </tbody>
                         </table>
-                        `}
+                    </div>
                 </div>
-            </div>
+            `; }).join('')}</div>`;
 
-            <!-- Detail Modal -->
-            <div id="saleDetailModal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 2000; align-items: center; justify-content: center; padding: 1rem;">
-                <div class="card" style="width: 100%; max-width: 600px; max-height: 90vh; overflow-y: auto; padding: 2rem; position: relative;">
-                    <button id="closeDetailBtn" style="position: absolute; top: 1rem; right: 1rem; background: none; border: none; font-size: 1.5rem; cursor: pointer;">✕</button>
-                    <div id="modalContent"></div>
-                </div>
-            </div>
-        `;
+            // Clic en Fecha de Entrega -> Modal resumen de pedido
+            listEl.querySelectorAll('.order-date-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const pedido = findPedidoById(btn.dataset.id);
+                    if (pedido) showSaleDetail(pedido);
+                });
+            });
+
+            // Cambio de estado del pedido
+            listEl.querySelectorAll('.order-status-select').forEach(sel => {
+                sel.addEventListener('change', async (e) => {
+                    const newStatus = e.target.value;
+                    const pedido = findPedidoById(sel.dataset.id);
+                    if (!pedido) return;
+                    try {
+                        const pedidoRef = doc(db, "businesses", businessId, "sales", pedido.id);
+                        await updateDoc(pedidoRef, { orderStatus: newStatus });
+                        showNotification("✅ Estado actualizado.", "success");
+                        await loadPedidos();
+                        renderOrdersList();
+                    } catch (err) {
+                        console.error("Error actualizando estado:", err);
+                        showNotification("Error al actualizar el estado del pedido.");
+                    }
+                });
+            });
+
+            // Botón Ver Detalle
+            listEl.querySelectorAll('.view-order-detail').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const pedido = findPedidoById(btn.dataset.id);
+                    if (pedido) showSaleDetail(pedido);
+                });
+            });
+
+            // Botón Imprimir
+            listEl.querySelectorAll('.print-order').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const pedido = findPedidoById(btn.dataset.id);
+                    if (!pedido) return;
+                    const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                    const paySnap = await getDocs(q);
+                    const salePayments = paySnap.docs.map(d => d.data());
+                    await generateDocumentView(pedido, salePayments);
+                });
+            });
+
+            // Botón Eliminar
+            listEl.querySelectorAll('.delete-order').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const pedido = findPedidoById(btn.dataset.id);
+                    if (!pedido) return;
+
+                    const confirmModal = document.createElement('div');
+                    confirmModal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 1rem;';
+
+                    confirmModal.innerHTML = `
+                        <div class="card" style="width: 100%; max-width: 400px; padding: 2rem; text-align: center; position: relative;">
+                            <div style="font-size: 3.5rem; margin-bottom: 1rem; line-height: 1;">🗑️</div>
+                            <h3 style="margin-bottom: 0.5rem; font-weight: 700; font-size: 1.25rem;">Eliminar Pedido</h3>
+                            <p style="margin-bottom: 1.5rem; color: var(--text-muted); font-size: 0.9rem; line-height: 1.5;">¿Estás seguro de que deseas eliminar este pedido? Esta acción borrará el pedido y sus pagos asociados, y <b>no se puede deshacer</b>.</p>
+                            <div style="display: flex; gap: 1rem; justify-content: center; margin-top: 1.5rem;">
+                                <button class="btn btn-outline" id="cancelConfirmBtn" style="flex: 1; padding: 0.75rem;">Cancelar</button>
+                                <button class="btn btn-primary" id="acceptConfirmBtn" style="flex: 1; padding: 0.75rem; background: #ef4444; border-color: #ef4444; color: white;">Sí, Eliminar</button>
+                            </div>
+                        </div>
+                    `;
+                    document.body.appendChild(confirmModal);
+
+                    confirmModal.querySelector('#cancelConfirmBtn').addEventListener('click', () => {
+                        document.body.removeChild(confirmModal);
+                    });
+
+                    confirmModal.querySelector('#acceptConfirmBtn').addEventListener('click', async () => {
+                        document.body.removeChild(confirmModal);
+                        btn.innerHTML = '⏳';
+                        btn.disabled = true;
+                        try {
+                            const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                            const paySnap = await getDocs(q);
+                            const deletePromises = paySnap.docs.map(payDoc => deleteDoc(doc(db, "businesses", businessId, "payments", payDoc.id)));
+                            await Promise.all(deletePromises);
+                            await deleteDoc(doc(db, "businesses", businessId, "sales", pedido.id));
+                            showNotification("✅ Pedido eliminado", "success");
+                            await loadPedidos();
+                            renderOrdersList();
+                        } catch (err) {
+                            console.error("Error al eliminar:", err);
+                            showNotification("Error al eliminar pedido");
+                            btn.innerHTML = '🗑️';
+                            btn.disabled = false;
+                        }
+                    });
+                });
+            });
+
+            // Botón Editar
+            listEl.querySelectorAll('.edit-order').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const pedido = findPedidoById(btn.dataset.id);
+                    if (!pedido) return;
+                    convertingBudgetId = pedido.id;
+                    cart = [...(pedido.items || [])];
+                    settings = { ...pedido.settings, type: 'pedido' };
+                    deliveryDate = pedido.deliveryDate || getToday();
+                    const cli = clients.find(c => c.id === pedido.clientId);
+                    if (cli) selectedClient = cli;
+
+                    const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                    const paySnap = await getDocs(q);
+                    payments = paySnap.docs.map(d => {
+                        const data = d.data();
+                        return {
+                            ...data,
+                            rate: data.rate || data.bcvRate || bcvRate || 1,
+                            ref: data.ref || data.reference || '',
+                            isOld: true,
+                            id: d.id
+                        };
+                    });
+
+                    currentView = 'cart';
+                    render();
+                });
+            });
+
+            // Botón Agregar Pago
+            listEl.querySelectorAll('.add-order-payment').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const pedido = findPedidoById(btn.dataset.id);
+                    if (!pedido) return;
+                    const total = parseFloat(pedido.totalUSD || 0);
+                    const paid = parseFloat(pedido.paidUSD || 0);
+                    const rem = (pedido.remainingUSD !== undefined && pedido.remainingUSD !== null)
+                        ? parseFloat(pedido.remainingUSD)
+                        : Math.max(0, total - paid);
+                    if (rem <= 0.01) return;
+
+                    showReceivablePaymentModal({ ...pedido, remainingUSD: rem }, async () => {
+                        await loadPedidos();
+                        renderOrdersList();
+                    });
+                });
+            });
+
+            // Botón Pago Global (solo clientes con 2 o más pedidos)
+            listEl.querySelectorAll('.global-order-pay').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const group = groups.find(g => g.groupKey === btn.dataset.groupKey);
+                    if (!group) return;
+
+                    const pendingPedidos = group.pedidos
+                        .map(p => {
+                            const total = parseFloat(p.totalUSD || 0);
+                            const paid = parseFloat(p.paidUSD || 0);
+                            const rem = (p.remainingUSD !== undefined && p.remainingUSD !== null)
+                                ? parseFloat(p.remainingUSD)
+                                : Math.max(0, total - paid);
+                            return { ...p, remainingUSD: Math.max(0, rem) };
+                        })
+                        .filter(p => p.remainingUSD > 0.01);
+
+                    const totalDebt = pendingPedidos.reduce((acc, p) => acc + p.remainingUSD, 0);
+                    if (totalDebt <= 0.01 || pendingPedidos.length === 0) return;
+
+                    showReceivableMassPaymentModal({
+                        clientId: group.clientId || '',
+                        clientName: group.clientName,
+                        totalDebt,
+                        sortByDeliveryDateAsc: true,
+                        sales: pendingPedidos
+                    }, async () => {
+                        await loadPedidos();
+                        renderOrdersList();
+                    });
+                });
+            });
+
+            // Botón Facturar
+            listEl.querySelectorAll('.bill-order').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const pedido = findPedidoById(btn.dataset.id);
+                    if (!pedido) return;
+                    convertingBudgetId = pedido.id;
+                    cart = [...(pedido.items || [])];
+                    settings = { ...pedido.settings, type: 'venta' };
+                    const cli = clients.find(c => c.id === pedido.clientId);
+                    if (cli) selectedClient = cli;
+
+                    const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                    const paySnap = await getDocs(q);
+                    payments = paySnap.docs.map(d => {
+                        const data = d.data();
+                        return {
+                            ...data,
+                            rate: data.rate || data.bcvRate || bcvRate || 1,
+                            ref: data.ref || data.reference || '',
+                            isOld: true,
+                            id: d.id
+                        };
+                    });
+
+                    currentView = 'cart';
+                    render();
+                });
+            });
+        };
 
         container.querySelector('#backToCartBtnOrders').addEventListener('click', () => {
             currentView = 'cart';
             render();
         });
 
-        container.querySelector('#orderStatusFilter').addEventListener('change', (e) => {
-            selectedOrderStatusFilter = e.target.value;
-            renderOrdersView();
+        container.querySelector('#orderSearchInput').addEventListener('input', (e) => {
+            ordersSearchTerm = e.target.value;
+            renderOrdersList();
         });
 
         const modal = container.querySelector('#saleDetailModal');
@@ -3570,269 +4102,344 @@ export function renderSales(container, preSelectedClient = null) {
             modal.style.display = 'none';
         });
 
-        container.querySelector('#refreshOrdersBtn').addEventListener('click', async () => {
-            const btn = container.querySelector('#refreshOrdersBtn');
-            btn.innerHTML = '⏳';
-            await loadPedidos(selectedPedidoDate);
-            renderOrdersView();
+        container.querySelector('#openProductionBtn').addEventListener('click', () => {
+            productionStartDate = getToday();
+            productionEndDate = getToday();
+            currentView = 'production';
+            render();
         });
 
-        if (typeof flatpickr !== 'undefined') {
-            const pParts = selectedPedidoDate.split('-');
-            const defPDate = new Date(pParts[0], pParts[1] - 1, pParts[2]);
+        renderOrdersList();
+    }
 
-            flatpickr(container.querySelector('#orderDateFilter'), {
-                dateFormat: "d/m/Y",
-                defaultDate: defPDate,
-                locale: "es",
-                onChange: async function(selectedDates) {
-                    if (selectedDates.length > 0) {
-                        const d = selectedDates[0];
-                        const yy = d.getFullYear();
-                        const mm = String(d.getMonth() + 1).padStart(2, '0');
-                        const dd = String(d.getDate()).padStart(2, '0');
-                        selectedPedidoDate = `${yy}-${mm}-${dd}`;
-                        await loadPedidos(selectedPedidoDate);
-                        renderOrdersView();
-                    }
+    function renderProductionView() {
+        const formatIsoToInput = (isoStr) => {
+            if (!isoStr) return '';
+            const parts = isoStr.split('-');
+            if (parts.length !== 3) return isoStr;
+            return `${parts[2]}/${parts[1]}/${parts[0]}`;
+        };
+
+        const parseInputToDate = (isoStr) => {
+            const parts = (isoStr || getToday()).split('-');
+            return new Date(parts[0], parts[1] - 1, parts[2]);
+        };
+
+        container.innerHTML = `
+            <style>
+                .prod-header-bar {
+                    padding: 0.5rem 1.25rem;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 0.75rem;
+                    justify-content: space-between;
+                    flex: none;
+                    margin: 0;
                 }
+                .prod-controls {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.65rem;
+                    flex-wrap: wrap;
+                    justify-content: flex-end;
+                }
+                .prod-date-field {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.4rem;
+                }
+                .prod-date-label {
+                    font-size: 0.72rem;
+                    font-weight: 800;
+                    text-transform: uppercase;
+                    letter-spacing: 0.04em;
+                    color: var(--text-muted);
+                }
+                .prod-date-input {
+                    width: 122px;
+                    height: 38px;
+                    padding: 0 0.65rem;
+                    border-radius: 10px;
+                    border: 1px solid var(--border);
+                    background: var(--background);
+                    color: var(--text-main);
+                    font-size: 0.85rem;
+                    font-weight: 600;
+                    font-family: inherit;
+                    text-align: center;
+                    outline: none;
+                    cursor: pointer;
+                }
+                .prod-date-input:focus {
+                    border-color: var(--primary);
+                    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+                }
+                .prod-cards-wrap {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                }
+                .prod-summary-card {
+                    width: 100%;
+                    max-width: 800px;
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    border-left: 4px solid var(--primary);
+                    border-radius: 12px;
+                    overflow: hidden;
+                }
+                .prod-card-header {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    padding: 0.65rem 1rem;
+                    background: var(--background);
+                    border-bottom: 1px solid var(--border);
+                    flex-wrap: wrap;
+                }
+                .prod-card-title {
+                    margin: 0;
+                    font-size: 0.95rem;
+                    font-weight: 800;
+                    color: var(--primary);
+                }
+                .prod-orders-badge {
+                    font-size: 0.75rem;
+                    font-weight: 700;
+                    color: var(--text-muted);
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    padding: 0.15rem 0.6rem;
+                    border-radius: 999px;
+                    white-space: nowrap;
+                }
+                .prod-table {
+                    width: 100%;
+                    border-collapse: collapse;
+                }
+                .prod-table th {
+                    padding: 0.55rem 1rem;
+                    text-align: left;
+                    font-size: 0.72rem;
+                    font-weight: 700;
+                    color: var(--text-muted);
+                    text-transform: uppercase;
+                    letter-spacing: 0.05em;
+                    border-bottom: 1px solid var(--border);
+                }
+                .prod-table td {
+                    padding: 0.65rem 1rem;
+                    border-bottom: 1px solid var(--border);
+                    font-size: 0.88rem;
+                    color: var(--text-main);
+                }
+                .prod-table tbody tr:last-child td {
+                    border-bottom: none;
+                }
+            </style>
+            <div style="position: absolute; top: 0.75rem; bottom: 0.75rem; left: 0.75rem; right: 0.75rem; display: flex; flex-direction: column; gap: 8px; overflow: hidden;">
+                <div class="card prod-header-bar">
+                    <div class="flex items-center flex-stack-mobile" style="gap: 1rem;">
+                        <button id="backToOrdersFromProdBtn" class="btn btn-outline" style="height: 38px; width: auto; font-size: 0.85rem; padding: 0.5rem 1rem;">← Volver</button>
+                        <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--primary); margin: 0; display: inline-flex; align-items: center; gap: 0.5rem;">
+                            ${getProductionIconSvg(24)}
+                            <span>Producción</span>
+                        </h2>
+                    </div>
+
+                    <div class="prod-controls">
+                        <div class="prod-date-field">
+                            <label for="prodStartDateInput" class="prod-date-label">Desde</label>
+                            <input type="text" id="prodStartDateInput" class="prod-date-input" value="${formatIsoToInput(productionStartDate)}" readonly>
+                        </div>
+                        <div class="prod-date-field">
+                            <label for="prodEndDateInput" class="prod-date-label">Hasta</label>
+                            <input type="text" id="prodEndDateInput" class="prod-date-input" value="${formatIsoToInput(productionEndDate)}" readonly>
+                        </div>
+                        <button
+                            id="processProductionBtn"
+                            class="btn btn-outline flex-shrink-0"
+                            title="Procesar"
+                            aria-label="Procesar"
+                            style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;"
+                        >
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="2.6" />
+                                <path d="M12 7v1.2M12 15.8V17M7 12h1.2M15.8 12H17M8.5 8.5l.85.85M14.65 14.65l.85.85M15.5 8.5l-.85.85M9.35 14.65l-.85.85" />
+                                <path d="M4.5 8A8.5 8.5 0 0 1 11.5 3.5" />
+                                <path d="M18 6A8.5 8.5 0 0 1 19.5 16" />
+                                <path d="M14.5 20A8.5 8.5 0 0 1 4.5 15" />
+                                <path d="M9.8 2.2l1.8 1.3-1.4 1.6" />
+                                <path d="M21 14.6l-1.5 1.5-1.4-1.6" />
+                                <path d="M2.9 16.6l1.5-1.6 1.5 1.3" />
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="productionResultContainer" class="card" style="flex: 1; overflow-y: auto; padding: 0.75rem 1.25rem; margin: 0;"></div>
+            </div>
+        `;
+
+        const formatQty = (val) => {
+            const num = parseFloat(val || 0);
+            return isNaN(num) ? '0' : num.toLocaleString('de-DE', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+        };
+
+        const renderProductionTable = () => {
+            const resultEl = container.querySelector('#productionResultContainer');
+            if (!resultEl) return;
+
+            const matchingPedidos = allPedidos.filter(p => {
+                const isPending = p.orderStatus === 'Por Entregar' || (!p.orderStatus && p.status === 'pedido');
+                if (!isPending || !p.deliveryDate) return false;
+                return p.deliveryDate >= productionStartDate && p.deliveryDate <= productionEndDate;
             });
-        }
 
-        container.querySelector('#productionTodayBtn').addEventListener('click', () => {
-            showProductionSummaryModal();
-        });
+            // Agrupar productos principales por unidad base (sin extras)
+            const productsMap = new Map();
+            matchingPedidos.forEach(pedido => {
+                (pedido.items || []).forEach(item => {
+                    const name = (item.name || 'Producto sin nombre').trim();
+                    const key = item.id ? String(item.id) : normalizeText(name);
+                    const unit = item.baseUnit || item.sellUnit || 'unidades';
+                    const qtyToAdd = parseFloat(item.realQty ?? item.qty ?? 0);
 
-        container.querySelectorAll('.order-status-select').forEach(sel => {
-            sel.addEventListener('change', async (e) => {
-                const newStatus = e.target.value;
-                const pedido = displayedPedidos[parseInt(sel.dataset.index)];
-                const pedidoRef = doc(db, "businesses", businessId, "sales", pedido.id);
-                await updateDoc(pedidoRef, { orderStatus: newStatus });
-                showNotification("✅ Estado actualizado.");
-                await loadPedidos(selectedPedidoDate);
-                renderOrdersView();
+                    if (!productsMap.has(key)) {
+                        productsMap.set(key, { name, qty: 0, unit });
+                    }
+                    productsMap.get(key).qty += isNaN(qtyToAdd) ? 0 : qtyToAdd;
+                });
             });
-        });
 
-        container.querySelectorAll('.view-order-detail').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const pedido = displayedPedidos[parseInt(btn.dataset.index)];
-                showSaleDetail(pedido);
-            });
-        });
+            const summaryRows = Array.from(productsMap.values())
+                .filter(row => row.qty > 0)
+                .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
 
-        container.querySelectorAll('.print-order').forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const pedido = displayedPedidos[parseInt(btn.dataset.index)];
-                let salePayments = [];
-                const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                const paySnap = await getDocs(q);
-                salePayments = paySnap.docs.map(doc => doc.data());
-                await generateDocumentView(pedido, salePayments);
-            });
-        });
+            const rangeLabel = productionStartDate === productionEndDate
+                ? formatDateToDDMMYYYY(productionStartDate)
+                : `${formatDateToDDMMYYYY(productionStartDate)} al ${formatDateToDDMMYYYY(productionEndDate)}`;
 
-        container.querySelectorAll('.delete-order').forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const pedido = displayedPedidos[parseInt(btn.dataset.index)];
-                
-                const modal = document.createElement('div');
-                modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 1rem;';
-                
-                modal.innerHTML = `
-                    <div class="card" style="width: 100%; max-width: 400px; padding: 2rem; text-align: center; position: relative;">
-                        <div style="font-size: 3.5rem; margin-bottom: 1rem; line-height: 1;">🗑️</div>
-                        <h3 style="margin-bottom: 0.5rem; font-weight: 700; font-size: 1.25rem;">Eliminar Pedido</h3>
-                        <p style="margin-bottom: 1.5rem; color: var(--text-muted); font-size: 0.9rem; line-height: 1.5;">¿Estás seguro de que deseas eliminar este pedido? Esta acción borrará el pedido y sus pagos asociados, y <b>no se puede deshacer</b>.</p>
-                        <div style="display: flex; gap: 1rem; justify-content: center; margin-top: 1.5rem;">
-                            <button class="btn btn-outline" id="cancelConfirmBtn" style="flex: 1; padding: 0.75rem;">Cancelar</button>
-                            <button class="btn btn-primary" id="acceptConfirmBtn" style="flex: 1; padding: 0.75rem; background: #ef4444; border-color: #ef4444; color: white;">Sí, Eliminar</button>
+            if (summaryRows.length === 0) {
+                resultEl.innerHTML = `
+                    <div class="prod-cards-wrap">
+                        <div class="prod-summary-card">
+                            <div class="prod-card-header">
+                                <h3 class="prod-card-title">📅 ${rangeLabel}</h3>
+                                <span class="prod-orders-badge">0 pedidos por entregar</span>
+                            </div>
+                            <p class="text-muted" style="text-align: center; padding: 2.5rem 1rem; margin: 0;">No hay productos por entregar para este rango de fechas.</p>
                         </div>
                     </div>
                 `;
-                document.body.appendChild(modal);
-                
-                modal.querySelector('#cancelConfirmBtn').addEventListener('click', () => {
-                    document.body.removeChild(modal);
-                });
-                
-                modal.querySelector('#acceptConfirmBtn').addEventListener('click', async () => {
-                    document.body.removeChild(modal);
-                    btn.innerHTML = '⏳';
-                    btn.disabled = true;
-                    try {
-                        const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                        const paySnap = await getDocs(q);
-                        const deletePromises = paySnap.docs.map(payDoc => deleteDoc(doc(db, "businesses", businessId, "payments", payDoc.id)));
-                        await Promise.all(deletePromises);
-                        await deleteDoc(doc(db, "businesses", businessId, "sales", pedido.id));
-                        showNotification("✅ Pedido eliminado");
-                        await loadPedidos(selectedPedidoDate);
-                        renderOrdersView();
-                    } catch (err) {
-                        console.error("Error al eliminar:", err);
-                        showNotification("Error al eliminar pedido");
-                        btn.innerHTML = '🗑️ Eliminar';
-                        btn.disabled = false;
-                    }
-                });
-            });
-        });
-
-        container.querySelectorAll('.edit-order').forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const pedido = allPedidos[parseInt(btn.dataset.index)];
-                convertingBudgetId = pedido.id;
-                cart = [...(pedido.items || [])];
-                settings = { ...pedido.settings, type: 'pedido' };
-                deliveryDate = pedido.deliveryDate || selectedPedidoDate;
-                const cli = clients.find(c => c.id === pedido.clientId);
-                if (cli) selectedClient = cli;
-                
-                const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                const paySnap = await getDocs(q);
-                payments = paySnap.docs.map(doc => ({ ...doc.data(), isOld: true, id: doc.id }));
-
-                currentView = 'cart';
-                render();
-            });
-        });
-
-        container.querySelectorAll('.bill-order').forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const pedido = allPedidos[parseInt(btn.dataset.index)];
-                convertingBudgetId = pedido.id;
-                cart = [...(pedido.items || [])];
-                settings = { ...pedido.settings, type: 'venta' }; // Changed to venta to finalize
-                const cli = clients.find(c => c.id === pedido.clientId);
-                if (cli) selectedClient = cli;
-                
-                const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                const paySnap = await getDocs(q);
-                payments = paySnap.docs.map(doc => ({ ...doc.data(), isOld: true, id: doc.id }));
-
-                currentView = 'cart';
-                render();
-            });
-        });
-    }
-
-    function showProductionSummaryModal() {
-        const summary = {};
-        let totalOrders = 0;
-        
-        allPedidos.forEach(pedido => {
-            if (pedido.orderStatus === 'Facturado' || pedido.orderStatus === 'Entregado') return; // optional: include only pending? Or include all? The user says "producción hoy", maybe include all orders for that date. Let's include all.
-            totalOrders++;
-            (pedido.items || []).forEach(item => {
-                const key = item.id;
-                if (!summary[key]) {
-                    summary[key] = { name: item.name, qty: 0, unit: item.sellUnit || item.baseUnit, extras: {} };
-                }
-                summary[key].qty += item.qty;
-                
-                (item.extras || []).forEach(ext => {
-                    if (!summary[key].extras[ext.name]) {
-                        summary[key].extras[ext.name] = 0;
-                    }
-                    summary[key].extras[ext.name] += item.qty; // extra qty is 1 per item qty
-                });
-            });
-        });
-
-        const itemsHtml = Object.values(summary).map(item => {
-            let extrasHtml = '';
-            if (Object.keys(item.extras).length > 0) {
-                extrasHtml = '<ul style="margin-top: 0.2rem; padding-left: 1rem; font-size: 0.8rem; color: var(--text-muted);">';
-                for (const [extName, extQty] of Object.entries(item.extras)) {
-                    extrasHtml += `<li>${extQty}x ${extName}</li>`;
-                }
-                extrasHtml += '</ul>';
+                return;
             }
-            return `
-                <div style="display: flex; justify-content: space-between; align-items: flex-start; padding: 0.5rem 0; border-bottom: 1px solid var(--border);">
-                    <div>
-                        <div style="font-weight: 600;">${item.name}</div>
-                        ${extrasHtml}
+
+            resultEl.innerHTML = `
+                <div class="prod-cards-wrap">
+                    <div class="prod-summary-card">
+                        <div class="prod-card-header">
+                            <h3 class="prod-card-title">📅 ${rangeLabel}</h3>
+                            <span class="prod-orders-badge">${matchingPedidos.length} ${matchingPedidos.length === 1 ? 'pedido por entregar' : 'pedidos por entregar'}</span>
+                        </div>
+                        <table class="prod-table">
+                            <thead>
+                                <tr>
+                                    <th>Producto</th>
+                                    <th style="text-align: right;">Cantidad</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${summaryRows.map(row => `
+                                    <tr>
+                                        <td style="font-weight: 600;">${escapeHtml(row.name)}</td>
+                                        <td style="text-align: right; font-weight: 800; color: var(--primary); white-space: nowrap;">${formatQty(row.qty)} ${escapeHtml(row.unit)}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
                     </div>
-                    <div style="font-weight: 800; font-size: 1.1rem;">${fmt(item.qty)} <span style="font-size: 0.7rem; color: var(--text-muted);">${item.unit}</span></div>
                 </div>
             `;
-        }).join('');
-
-        const modal = document.createElement('div');
-        modal.style = 'position: fixed; inset: 0; background: rgba(0,0,0,0.8); backdrop-filter: blur(5px); z-index: 4000; display: flex; align-items: center; justify-content: center;';
-        modal.innerHTML = `
-            <div class="card" style="width: 90%; max-width: 500px; padding: 2rem; max-height: 90vh; display: flex; flex-direction: column; animation: modalIn 0.3s ease-out;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-                    <h3 style="margin: 0; display: flex; align-items: center; gap: 0.5rem;">👨‍🍳 Producción: ${selectedPedidoDate}</h3>
-                    <button id="closeProdModalBtn" class="btn btn-outline" style="padding: 0.2rem 0.5rem;">❌</button>
-                </div>
-                <p style="color: var(--text-muted); margin-bottom: 1rem; font-size: 0.85rem;">Total pedidos pendientes para esta fecha: ${totalOrders}</p>
-                
-                <div style="flex: 1; overflow-y: auto; margin-bottom: 1rem; padding-right: 0.5rem;">
-                    ${Object.keys(summary).length === 0 ? '<p class="text-muted" style="text-align: center; padding: 2rem;">No hay productos para producir.</p>' : itemsHtml}
-                </div>
-                
-                <div style="display: flex; gap: 1rem; margin-top: auto;">
-                    <button id="printProdModalBtn" class="btn btn-primary" style="flex: 1;">🖨️ Imprimir Reporte</button>
-                </div>
-            </div>
-        `;
-        document.body.appendChild(modal);
-
-        modal.querySelector('#closeProdModalBtn').onclick = () => modal.remove();
-        modal.querySelector('#printProdModalBtn').onclick = () => {
-            printProductionReport(summary, selectedPedidoDate);
         };
-    }
 
-    function printProductionReport(summary, dateStr) {
-        const { jsPDF } = window.jspdf;
-        const doc = new jsPDF({ format: 'a4', unit: 'mm' });
-        
-        doc.setFontSize(18);
-        doc.text(`Reporte de Producción: ${dateStr}`, 10, 20);
-        
-        doc.setFontSize(12);
-        let y = 30;
-        
-        for (const item of Object.values(summary)) {
-            if (y > 270) {
-                doc.addPage();
-                y = 20;
+        const runProductionProcess = async () => {
+            if (productionStartDate > productionEndDate) {
+                showNotification("⚠️ La fecha 'Desde' no puede ser mayor que la fecha 'Hasta'.");
+                return;
             }
-            doc.setFont("helvetica", "bold");
-            doc.text(`${fmt(item.qty)} ${item.unit} - ${item.name}`, 10, y);
-            y += 6;
-            
-            if (Object.keys(item.extras).length > 0) {
-                doc.setFont("helvetica", "normal");
-                doc.setFontSize(10);
-                for (const [extName, extQty] of Object.entries(item.extras)) {
-                    doc.text(`    • ${fmt(extQty)}x ${extName}`, 10, y);
-                    y += 5;
+            const btn = container.querySelector('#processProductionBtn');
+            const resultEl = container.querySelector('#productionResultContainer');
+            if (btn) btn.disabled = true;
+            if (resultEl) {
+                resultEl.innerHTML = '<p class="text-muted" style="text-align: center; padding: 3rem;">Procesando producción...</p>';
+            }
+            await loadPedidos();
+            if (btn) btn.disabled = false;
+            renderProductionTable();
+        };
+
+        if (typeof flatpickr !== 'undefined') {
+            flatpickr(container.querySelector('#prodStartDateInput'), {
+                dateFormat: "d/m/Y",
+                defaultDate: parseInputToDate(productionStartDate),
+                locale: "es",
+                onChange: (selectedDates) => {
+                    if (selectedDates.length > 0) {
+                        const d = selectedDates[0];
+                        productionStartDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                    }
                 }
-                doc.setFontSize(12);
-            }
-            y += 2; // Extra space between items
+            });
+            flatpickr(container.querySelector('#prodEndDateInput'), {
+                dateFormat: "d/m/Y",
+                defaultDate: parseInputToDate(productionEndDate),
+                locale: "es",
+                onChange: (selectedDates) => {
+                    if (selectedDates.length > 0) {
+                        const d = selectedDates[0];
+                        productionEndDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                    }
+                }
+            });
+        } else {
+            const startInput = container.querySelector('#prodStartDateInput');
+            const endInput = container.querySelector('#prodEndDateInput');
+            startInput.type = 'date';
+            startInput.readOnly = false;
+            startInput.value = productionStartDate;
+            endInput.type = 'date';
+            endInput.readOnly = false;
+            endInput.value = productionEndDate;
+            startInput.addEventListener('change', (e) => { if (e.target.value) productionStartDate = e.target.value; });
+            endInput.addEventListener('change', (e) => { if (e.target.value) productionEndDate = e.target.value; });
         }
-        
-        window.open(doc.output('bloburl'), '_blank');
+
+        container.querySelector('#backToOrdersFromProdBtn').addEventListener('click', () => {
+            currentView = 'orders';
+            render();
+        });
+
+        container.querySelector('#processProductionBtn').addEventListener('click', () => {
+            runProductionProcess();
+        });
+
+        runProductionProcess();
     }
 
     async function loadHistorySummary(summaryContainer) {
         if (!summaryContainer) return;
-        const shiftStartStr = localStorage.getItem('shiftStartTime');
-        const shiftStart = shiftStartStr ? new Date(shiftStartStr) : new Date('2099-01-01T00:00:00Z');
+        const shiftStart = new Date();
+        shiftStart.setHours(0, 0, 0, 0);
         
         let pq = query(collection(db, "businesses", businessId, "payments"), 
                        where("createdAt", ">=", shiftStart));
 
         const pSnap = await getDocs(pq);
         let payments = pSnap.docs.map(doc => doc.data());
-        payments = payments.filter(p => p.employeeEmail === userEmail);
+        payments = payments.filter(p => (p.employeeEmail || '').trim().toLowerCase() === userEmail);
         const totals = {
             'PUNTO': 0, 'PAGO_MOVIL': 0, 'TRANSFERENCIA': 0, 'EFECTIVO_BS': 0, 'BIO_PAGO': 0,
             'EFECTIVO_USD': 0, 'ZELLE': 0, 'PAYPAL': 0, 'BINANCE': 0
@@ -3840,11 +4447,7 @@ export function renderSales(container, preSelectedClient = null) {
 
         pSnap.forEach(doc => {
             const p = doc.data();
-            // Strict filter based on session
-            let pass = false;
-            pass = (p.employeeEmail === userEmail);
-
-            if (!pass) return;
+            if ((p.employeeEmail || '').trim().toLowerCase() !== userEmail) return;
 
             const method = p.method;
             const currency = p.currency;
@@ -4133,8 +4736,13 @@ export function renderSales(container, preSelectedClient = null) {
                 const paymentData = salePayments.find(p => p.id === payId);
                 if (paymentData) {
                     closeModal(); 
-                    showPaymentModal(sale, () => {
-                        showSaleDetail(sale); 
+                    showReceivablePaymentModal(sale, async () => {
+                        if (currentView === 'orders') {
+                            await loadPedidos();
+                            renderOrdersView();
+                        }
+                        const updated = currentView === 'orders' ? allPedidos.find(p => p.id === sale.id) : sale;
+                        showSaleDetail(updated || sale);
                     }, paymentData);
                 }
             });
@@ -4155,17 +4763,24 @@ export function renderSales(container, preSelectedClient = null) {
                             await deleteDoc(doc(db, "businesses", businessId, "payments", payId));
 
                             const saleRef = doc(db, "businesses", businessId, "sales", sale.id);
-                            const newRemainingUSD = (sale.remainingUSD || 0) + paymentUSD;
+                            const newRemainingUSD = Math.min((sale.remainingUSD || 0) + paymentUSD, sale.totalUSD || 0);
+                            const newPaidUSD = Math.max(0, (sale.totalUSD || 0) - newRemainingUSD - (sale.discountProntoPagoUSD || 0));
                             const newStatus = newRemainingUSD <= 0.01 ? 'facturado' : (sale.status === 'credito' ? 'credito' : 'abono');
 
                             await updateDoc(saleRef, {
                                 remainingUSD: newRemainingUSD,
+                                paidUSD: newPaidUSD,
                                 status: newStatus
                             });
 
                             sale.remainingUSD = newRemainingUSD;
+                            sale.paidUSD = newPaidUSD;
                             sale.status = newStatus;
                             showCustomAlert("Éxito", "Pago eliminado exitosamente.");
+                            if (currentView === 'orders') {
+                                await loadPedidos();
+                                renderOrdersView();
+                            }
                             showSaleDetail(sale); 
                         } catch (error) {
                             console.error("Error al eliminar pago:", error);
