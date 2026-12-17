@@ -36,22 +36,6 @@ export function renderConfig() {
 
             <form id="configForm">
 
-                <!-- SUCURSALES -->
-                <div class="section-divider" style="margin-bottom: 1.25rem; border-bottom: 2px solid var(--border); padding-bottom: 0.5rem;">
-                    <h3 style="font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; color: var(--primary); font-weight: 800;">🏪 Tiendas / Sucursales</h3>
-                </div>
-                <div class="form-group mb-4">
-                    <label>¿Tu negocio tiene más de una tienda o sucursal?</label>
-                    <div style="display: flex; gap: 1.5rem; margin-top: 0.5rem;">
-                        <label style="font-weight: normal; display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
-                            <input type="radio" name="hasBranches" value="yes"> Sí
-                        </label>
-                        <label style="font-weight: normal; display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
-                            <input type="radio" name="hasBranches" value="no" checked> No, tienda única
-                        </label>
-                    </div>
-                </div>
-
                 <!-- MONEDAS -->
                 <div class="section-divider" style="margin-bottom: 1.25rem; border-bottom: 2px solid var(--border); padding-bottom: 0.5rem;">
                     <h3 style="font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; color: var(--primary); font-weight: 800;">💱 Sistema de Monedas</h3>
@@ -131,7 +115,7 @@ export function renderConfig() {
     container.querySelector('#configForm').addEventListener('submit', (e) => {
         e.preventDefault();
 
-        const hasBranches = container.querySelector('input[name="hasBranches"]:checked').value === 'yes';
+        const hasBranches = false;
         const isDual = container.querySelector('input[name="dualCurrency"]:checked').value === 'yes';
         const hasTax = container.querySelector('input[name="hasTax"]:checked').value === 'yes';
         const localCurrency = isDual ? container.querySelector('#localCurrency').value : null;

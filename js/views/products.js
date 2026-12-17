@@ -6,7 +6,6 @@ export function renderProducts(container) {
     let products = [];
     let suppliers = [];
     let bcvRate = parseFloat(localStorage.getItem('bcvRate')) || 0;
-    const role = localStorage.getItem('userRole');
     let currentSearchQuery = '';
 
     async function loadData() {
@@ -20,25 +19,6 @@ export function renderProducts(container) {
             const snapProd = await getDocs(qProd);
             products = snapProd.docs.map(doc => ({ id: doc.id, ...doc.data() }));
             products.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-
-            // If employee, load store inventory and merge
-            if (role === 'employee') {
-                const storeId = localStorage.getItem('storeId');
-                if (storeId) {
-                    const qStoreInv = query(collection(db, "businesses", businessId, "stores", storeId, "inventory"));
-                    const snapStoreInv = await getDocs(qStoreInv);
-                    const storeStockMap = {};
-                    snapStoreInv.forEach(doc => {
-                        storeStockMap[doc.id] = doc.data().qty || 0;
-                    });
-                    
-                    // Override product stock with store stock
-                    products = products.map(p => ({
-                        ...p,
-                        stockGeneral: storeStockMap[p.id] !== undefined ? storeStockMap[p.id] : (p.stockGeneral ?? p.stock ?? 0) // Use store stock, fallback to general
-                    }));
-                }
-            }
 
             // Load suppliers for dropdowns
             const qSup = query(collection(db, "businesses", businessId, "suppliers"));
@@ -90,7 +70,7 @@ export function renderProducts(container) {
 
                 html += `
                     <div class="product-card group bg-surface-container-low border border-outline-variant rounded-xl overflow-hidden shadow-sm hover:shadow-xl hover:-translate-y-1 hover:border-primary/50 transition-all cursor-pointer relative" data-id="${prod.id}">
-                        ${role !== 'employee' ? `<button class="delete-product-btn" data-id="${prod.id}" style="position: absolute; top: 0.5rem; right: 0.5rem; background: rgba(255,255,255,0.8); color: var(--danger); border: none; font-size: 1.2rem; cursor: pointer; display: flex; align-items: center; justify-content: center; z-index: 10; padding: 0.2rem; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 2px 4px rgba(0,0,0,0.1);" onmouseover="this.style.transform='scale(1.2)'" onmouseout="this.style.transform='scale(1)'" title="Eliminar Producto">🗑️</button>` : ''}
+                        <button class="delete-product-btn" data-id="${prod.id}" style="position: absolute; top: 0.5rem; right: 0.5rem; background: rgba(255,255,255,0.8); color: var(--danger); border: none; font-size: 1.2rem; cursor: pointer; display: flex; align-items: center; justify-content: center; z-index: 10; padding: 0.2rem; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 2px 4px rgba(0,0,0,0.1);" onmouseover="this.style.transform='scale(1.2)'" onmouseout="this.style.transform='scale(1)'" title="Eliminar Producto">🗑️</button>
                         <div class="h-28 bg-surface-variant/30 flex items-center justify-center p-sm border-b border-outline-variant relative overflow-hidden group-hover:bg-primary/5 transition-colors bg-white">
                             ${prod.image ? `<img src="${prod.image}" alt="${prod.name}" class="max-h-full max-w-full object-contain drop-shadow-sm group-hover:scale-110 transition-transform duration-300">` : `<span class="material-symbols-outlined text-[48px] text-outline-variant group-hover:text-primary/40 transition-colors" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">inventory_2</span>`}
                         </div>

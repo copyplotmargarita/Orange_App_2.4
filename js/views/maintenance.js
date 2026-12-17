@@ -15,12 +15,6 @@ import { showNotification, formatDateToDDMMYYYY } from '../utils.js';
 
 export function renderMaintenance(container) {
     const businessId = localStorage.getItem('businessId');
-    const role = localStorage.getItem('userRole');
-
-    if (role !== 'admin' && role !== 'administrador') {
-        container.innerHTML = '<div class="alert alert-danger">Acceso restringido solo para administradores.</div>';
-        return;
-    }
 
     container.innerHTML = `
         <div style="display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem;" class="flex-stack-mobile">

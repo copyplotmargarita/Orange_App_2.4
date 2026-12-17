@@ -1345,15 +1345,17 @@ export function showPaymentModal(sale, onComplete, paymentData = null) {
             const saleRef = doc(db, "businesses", businessId, "sales", sale.id);
             const newRemainingUSD = Math.max(0, trueRemainingUSD - amountUSD - discountAmountUSD);
             const isFullyUnpaid = Math.abs(newRemainingUSD - (sale.totalUSD || 0)) < 0.02;
-            const newStatus = newRemainingUSD <= 0.01 ? 'facturado' : (isFullyUnpaid ? 'credito' : 'abono'); 
+            const newStatus = newRemainingUSD <= 0.01 ? 'facturado' : (isFullyUnpaid ? 'credito' : 'abono');
+            const totalDiscountNow = (sale.discountProntoPagoUSD || 0) + (isDiscountApplied ? discountAmountUSD : 0);
+            const newPaidUSD = Math.max(0, (sale.totalUSD || 0) - newRemainingUSD - totalDiscountNow);
 
             let updateObj = {
                 remainingUSD: newRemainingUSD,
+                paidUSD: newPaidUSD,
                 status: newStatus
             };
             if (isDiscountApplied) {
-                const currentDiscount = sale.discountProntoPagoUSD || 0;
-                updateObj.discountProntoPagoUSD = currentDiscount + discountAmountUSD;
+                updateObj.discountProntoPagoUSD = totalDiscountNow;
             }
 
             await updateDoc(saleRef, updateObj);
@@ -1372,7 +1374,9 @@ export function showPaymentModal(sale, onComplete, paymentData = null) {
             
             // Refrescar los datos en memoria del cliente
             sale.remainingUSD = newRemainingUSD;
+            sale.paidUSD = newPaidUSD;
             sale.status = newStatus;
+            if (isDiscountApplied) sale.discountProntoPagoUSD = totalDiscountNow;
             
             onComplete(); // Llama al callback para refrescar la vista
         } catch (error) {
@@ -1416,7 +1420,7 @@ export function showCustomAlert(title, message, onAccept) {
     });
 }
 
-function showMassPaymentModal(clientData, onComplete) {
+export function showMassPaymentModal(clientData, onComplete) {
     const currentBcvRate = parseFloat(localStorage.getItem('bcvRate')) || 1;
     let activeModalBcvRate = currentBcvRate;
     const totalDebtUSD = clientData.totalDebt || 0;
@@ -1427,7 +1431,7 @@ function showMassPaymentModal(clientData, onComplete) {
     const userEmail = localStorage.getItem('userEmail');
     const cachedName = userEmail ? localStorage.getItem(`userName_${userEmail}`) : null;
     const loggedInUser = cachedName || localStorage.getItem('employeeName') || localStorage.getItem('userName') || 'Usuario';
-    const currentStore = localStorage.getItem('storeName') || 'Sede Principal';
+    const currentStore = localStorage.getItem('storeName') || 'Almacén General';
     const storeId = localStorage.getItem('storeId') || 'general';
 
     const modal = document.createElement('div');
@@ -1761,7 +1765,14 @@ function showMassPaymentModal(clientData, onComplete) {
             let remainingPayUSD = amountUSD;
             const sortedSales = [...clientData.sales]
                 .filter(s => s.remainingUSD > 0)
-                .sort((a, b) => new Date(a.date) - new Date(b.date)); // FIFO: Más viejas primero
+                .sort((a, b) => {
+                    if (clientData.sortByDeliveryDateAsc) {
+                        const dA = String(a.deliveryDate || '9999-12-31');
+                        const dB = String(b.deliveryDate || '9999-12-31');
+                        if (dA !== dB) return dA.localeCompare(dB);
+                    }
+                    return new Date(a.date || 0) - new Date(b.date || 0);
+                }); // Más próxima / más vieja primero
 
             const payRef = collection(db, "businesses", businessId, "payments");
             const today = new Date();
@@ -1804,25 +1815,31 @@ function showMassPaymentModal(clientData, onComplete) {
                     });
                 }
 
-                // 2. Actualizar la factura
+                // 2. Actualizar la factura / pedido
                 const saleRef = doc(db, "businesses", businessId, "sales", sale.id);
                 const newRemainingUSD = Math.max(0, sale.remainingUSD - amountToApplyUSD - saleDiscountUSD);
                 const isFullyUnpaid = Math.abs(newRemainingUSD - (sale.totalUSD || 0)) < 0.02;
-                const newStatus = newRemainingUSD <= 0.01 ? 'facturado' : (isFullyUnpaid ? 'credito' : 'abono');
+                const isOrderDoc = sale.status === 'pedido' || sale.isOrder === true || sale.settings?.type === 'pedido';
+                const newStatus = isOrderDoc
+                    ? 'pedido'
+                    : (newRemainingUSD <= 0.01 ? 'facturado' : (isFullyUnpaid ? 'credito' : 'abono'));
+                const totalDiscountNow = (sale.discountProntoPagoUSD || 0) + saleDiscountUSD;
+                const newPaidUSD = Math.max(0, (sale.totalUSD || 0) - newRemainingUSD - totalDiscountNow);
 
                 let updateObj = {
                     remainingUSD: newRemainingUSD,
+                    paidUSD: newPaidUSD,
                     status: newStatus
                 };
                 if (isMassDiscountApplied) {
-                    const currentDiscount = sale.discountProntoPagoUSD || 0;
-                    updateObj.discountProntoPagoUSD = currentDiscount + saleDiscountUSD;
+                    updateObj.discountProntoPagoUSD = totalDiscountNow;
                 }
 
                 await updateDoc(saleRef, updateObj);
 
                 // Actualizar en memoria
                 sale.remainingUSD = newRemainingUSD;
+                sale.paidUSD = newPaidUSD;
                 sale.status = newStatus;
 
                 remainingPayUSD -= amountToApplyUSD;

@@ -1,12 +1,10 @@
 import { navigate, showNotification, isVenezuelaHoliday, getNextBusinessDay, formatDateToDDMMYYYY } from '../utils.js';
-import { renderStores } from './stores.js';
 import { renderEmployees } from './employees.js';
 import { renderClients } from './clients.js';
 import { renderSuppliers } from './suppliers.js';
 import { renderProducts } from './products.js';
 import { renderPurchases } from './purchases.js?v=2';
 import { renderInventory } from './inventory.js';
-import { renderStoreReceive } from './storeReceive.js';
 import { renderSales } from './sales.js';
 import { renderReports } from './reports.js';
 
@@ -23,19 +21,9 @@ export function renderDashboard() {
     container.style.height = '100vh';
     container.style.width = '100%';
     
-    const roleRaw = localStorage.getItem('userRole') || '';
-    const isAdmin = roleRaw.toLowerCase() === 'admin' || roleRaw.toLowerCase() === 'administrador';
-    
-    // Check if the user is explicitly marked as the Real Owner
-    const isOwnerStr = localStorage.getItem('isOwner');
-    const isRealOwner = isOwnerStr === 'true' || (isOwnerStr === null && !['employee', 'empleado'].includes(roleRaw.toLowerCase()));
-    
-    // Anyone who is NOT the Real Owner is treated as an employee for UI/module restrictions.
-    const isEmployee = !isRealOwner;
-    
-    const storeId = localStorage.getItem('storeId') || '';
-    const storeName = (localStorage.getItem('storeName') || '').toLowerCase();
-    const isMainBranch = storeId === 'general' || storeName.includes('principal');
+    // Todos los usuarios activos tienen permisos completos de administrador
+    const isAdmin = true;
+    const isEmployee = false;
     
     const today = new Date();
     const todayStr = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
@@ -43,7 +31,7 @@ export function renderDashboard() {
 
     // Intentar recuperar la tasa desde Firebase si no está en LocalStorage
     const businessId = localStorage.getItem('businessId');
-    if (!bcvRateLoaded && businessId) {
+    if (!bcvRateLoaded && businessId && auth.currentUser) {
         getDoc(doc(db, "global_bcv_history", todayStr)).then(snap => {
             if (snap.exists()) {
                 const data = snap.data();
@@ -60,29 +48,7 @@ export function renderDashboard() {
                 if (overlayEl) overlayEl.style.display = 'none';
                 bcvRateLoaded = true;
             }
-        });
-    }
-
-    // Listener para cierre de turno remoto
-    const currentShiftId = localStorage.getItem('currentShiftId');
-    const deviceId = localStorage.getItem('deviceId');
-    if (businessId && currentShiftId) {
-        onSnapshot(doc(db, "businesses", businessId, "turnos", currentShiftId), (snap) => {
-            if (!snap.exists()) return;
-            const tData = snap.data();
-            if (tData.ESTADO_TURNO === 'CERRADO') {
-                showNotification("Tu turno ha sido cerrado de forma remota.", "warning");
-                localStorage.clear();
-                window.location.hash = '#entrar';
-                setTimeout(() => window.location.reload(), 2000);
-            }
-            if (tData.activeDeviceId && tData.activeDeviceId !== deviceId) {
-                showNotification("Sesión iniciada en otro dispositivo.", "warning");
-                localStorage.clear();
-                window.location.hash = '#entrar';
-                setTimeout(() => window.location.reload(), 2000);
-            }
-        });
+        }).catch(err => console.warn("Aviso cargando BCV inicial:", err.message));
     }
     
     container.innerHTML = `
@@ -173,25 +139,21 @@ export function renderDashboard() {
             
             <nav class="sidebar-nav">
                 <ul class="nav-list">
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navClientes" class="sidebar-link">👥 Clientes</a></li>
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navProductos" class="sidebar-link">🛍️ Productos</a></li>
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navProveedores" class="sidebar-link">🏭 Proveedores</a></li>
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navCompras" class="sidebar-link">🧾 Compras</a></li>
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navInventarios" class="sidebar-link">📦 Inventarios</a></li>
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navVentas" class="sidebar-link">💰 Ventas</a></li>
-                    ${isAdmin ? '<li><a href="#" id="navReportes" class="sidebar-link">📊 Consultas / Reportes</a></li>' : ''}
-                    ${isAdmin ? '<li><a href="#" id="navMantenimiento" class="sidebar-link">⚙️ Mantenimiento</a></li>' : ''}
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navCobros" class="sidebar-link">📋 Cuentas por Cobrar</a></li>
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navEmpleados" class="sidebar-link">👤 Empleados</a></li>
-                    <li style="${isEmployee ? 'display: none;' : ''}"><a href="#" id="navTiendas" class="sidebar-link">🏪 Tiendas</a></li>
-
-                    ${(isEmployee && !isMainBranch) ? '<li><a href="#" id="navRecibirProductos" class="sidebar-link" style="color:#f97316;">📥 Recibir Productos</a></li>' : ''}
+                    <li><a href="#" id="navClientes" class="sidebar-link">👥 Clientes</a></li>
+                    <li><a href="#" id="navProductos" class="sidebar-link">🛍️ Productos</a></li>
+                    <li><a href="#" id="navProveedores" class="sidebar-link">🏭 Proveedores</a></li>
+                    <li><a href="#" id="navCompras" class="sidebar-link">🧾 Compras</a></li>
+                    <li><a href="#" id="navInventarios" class="sidebar-link">📦 Inventarios</a></li>
+                    <li><a href="#" id="navVentas" class="sidebar-link">💰 Ventas</a></li>
+                    <li><a href="#" id="navReportes" class="sidebar-link">📊 Consultas / Reportes</a></li>
+                    <li><a href="#" id="navMantenimiento" class="sidebar-link">⚙️ Mantenimiento</a></li>
+                    <li><a href="#" id="navCobros" class="sidebar-link">📋 Cuentas por Cobrar</a></li>
+                    <li><a href="#" id="navEmpleados" class="sidebar-link">👤 Empleados</a></li>
                 </ul>
             </nav>
 
             <div class="sidebar-bottom" style="display: flex; gap: 0.5rem; padding: 0.5rem 0.75rem;">
-                <button id="closeShiftBtn" class="btn btn-primary" style="flex: 1; padding: 6px; font-size: 0.7rem; background-color: #f59e0b; border-color: #f59e0b; font-weight: bold;">🔒 Cerrar Turno</button>
-                <button id="logoutBtn" class="btn btn-outline" style="flex: 1; padding: 6px; font-size: 0.7rem; color: var(--text-muted); border-color: var(--border);">🚪 Cerrar Sesión</button>
+                <button id="logoutBtn" class="btn btn-outline sidebar-logout-btn" style="flex: 1; padding: 0.55rem 0.75rem; font-size: 0.8rem; text-align: center;">🚪 Cerrar Sesión</button>
             </div>
 
             <button id="sidebarToggle" class="toggle-btn">
@@ -219,11 +181,9 @@ export function renderDashboard() {
                 
                 <div class="header-right">
 
-                    ${!isEmployee ? `
                     <button id="settingsBtn" style="background:none;border:none;cursor:pointer;font-size:1.3rem;padding:0.4rem;color:var(--text-main);display:flex;align-items:center;gap:0.25rem;" title="Configuración del Negocio">
                         ⚙️ <span class="hide-mobile" style="font-size:0.85rem;font-weight:500;">Ajustes</span>
                     </button>
-                    ` : ''}
 
                     <button id="notifBtn" style="position:relative;background:none;border:none;cursor:pointer;font-size:1.4rem;padding:0.3rem;" title="Notificaciones">
                         🔔
@@ -723,32 +683,17 @@ export function renderDashboard() {
 
     async function loadDashboardMetrics() {
         const businessId = localStorage.getItem('businessId');
-        const storeId = localStorage.getItem('storeId');
-        const role = localStorage.getItem('userRole');
-        const isEmployee = role === 'empleado' || role === 'cajero';
-        
-        let targetStart = new Date();
-        targetStart.setHours(0,0,0,0);
-        
-        const shiftStartStr = localStorage.getItem('shiftStartTime');
-        if (shiftStartStr) {
-            targetStart = new Date(shiftStartStr);
-        } else {
-            // Force future date if no active shift to show zeros
-            targetStart = new Date('2099-01-01T00:00:00Z');
-        }
-
         if (!businessId) return;
+
+        const targetStart = new Date();
+        targetStart.setHours(0, 0, 0, 0);
+
+        const currentUserEmail = (localStorage.getItem('userEmail') || auth.currentUser?.email || '').trim().toLowerCase();
 
         // Helper para UI
         const setVal = (id, val) => { const el = mainContentArea.querySelector('#'+id); if(el) el.textContent = val; };
-        
-        if (shiftStartStr) {
-            setVal('lblTurnoVentas', 'Turno Actual');
-            setVal('lblTurnoCredito', 'Deuda en este turno');
-        }
 
-        // 1. Listen for Sales
+        // 1. Listen for Sales (filtradas por día actual y usuario logueado)
         const salesQ = query(
             collection(db, "businesses", businessId, "sales"),
             where("createdAt", ">=", targetStart)
@@ -758,26 +703,22 @@ export function renderDashboard() {
             let count = 0;
             let pendingTotal = 0;
             let bestSaleVal = 0;
-            let bestSaleStore = 'N/A';
+            let bestSaleClient = 'N/A';
             const productStats = {};
             const clientStats = {};
 
-            const currentUserEmail = localStorage.getItem('userEmail');
             snap.forEach(doc => {
                 const data = doc.data();
-
-                // Strict session filter: ALWAYS filter by the logged-in user and their active store
-                let pass = (data.employeeEmail === currentUserEmail);
-                if (storeId && storeId !== 'general' && data.storeId && data.storeId !== storeId) pass = false;
-                if (!pass) return;
+                const empEmail = (data.employeeEmail || '').trim().toLowerCase();
+                if (!currentUserEmail || empEmail !== currentUserEmail) return;
                 
                 count++;
                 pendingTotal += (data.remainingUSD || 0);
 
                 // Best Sale
-                if (data.totalUSD > bestSaleVal) {
-                    bestSaleVal = data.totalUSD;
-                    bestSaleStore = data.storeName || 'Tienda';
+                if ((data.totalUSD || 0) > bestSaleVal) {
+                    bestSaleVal = data.totalUSD || 0;
+                    bestSaleClient = data.clientName || 'Cliente Contado';
                 }
 
                 // Products Stats
@@ -796,7 +737,7 @@ export function renderDashboard() {
             setVal('metricSalesCount', count);
             setVal('metricCreditSales', `$ ${pendingTotal.toLocaleString('es-VE', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`);
             setVal('metricBestSale', `$ ${bestSaleVal.toLocaleString('es-VE', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`);
-            setVal('metricBestSaleStore', bestSaleVal > 0 ? `Tienda: ${bestSaleStore}` : 'Sin datos');
+            setVal('metricBestSaleStore', bestSaleVal > 0 ? bestSaleClient : 'Sin datos');
 
             // Find Top Product
             let topProd = 'N/A';
@@ -817,7 +758,7 @@ export function renderDashboard() {
             setVal('metricTopClientSales', `${topCSales} ventas`);
         });
 
-        // 2. Listen for Payments (Total Cash Collected)
+        // 2. Listen for Payments (Total Cash Collected del usuario logueado hoy)
         const paymentsQ = query(
             collection(db, "businesses", businessId, "payments"),
             where("createdAt", ">=", targetStart)
@@ -828,11 +769,8 @@ export function renderDashboard() {
             let totalBs = 0;
             snap.forEach(doc => {
                 const data = doc.data();
-
-                // Strict session filter (same as sales)
-                let pass = (data.employeeEmail === auth.currentUser?.email);
-                if (storeId && storeId !== 'general' && data.storeId && data.storeId !== storeId) pass = false;
-                if (!pass) return;
+                const empEmail = (data.employeeEmail || '').trim().toLowerCase();
+                if (!currentUserEmail || empEmail !== currentUserEmail) return;
                 
                 if (data.currency === 'USD') totalUSD += (data.amount || 0);
                 else if (data.currency === 'BS') totalBs += (data.amount || 0);
@@ -862,11 +800,6 @@ export function renderDashboard() {
     container.querySelector('#navCompras').addEventListener('click', (e) => {
         e.preventDefault();
         renderPurchases(mainContentArea);
-    });
-
-    container.querySelector('#navTiendas').addEventListener('click', (e) => {
-        e.preventDefault();
-        renderStores(mainContentArea);
     });
 
     container.querySelector('#navEmpleados').addEventListener('click', (e) => {
@@ -906,15 +839,6 @@ export function renderDashboard() {
             e.preventDefault();
             renderMaintenance(mainContentArea);
             if (sidebarOpen) toggleSidebar();
-        });
-    }
-
-    // Recibir Productos (empleados)
-    const navRecibir = container.querySelector('#navRecibirProductos');
-    if (navRecibir) {
-        navRecibir.addEventListener('click', (e) => {
-            e.preventDefault();
-            renderStoreReceive(mainContentArea);
         });
     }
 
@@ -1019,7 +943,7 @@ export function renderDashboard() {
     
     // Cerrar sidebar al seleccionar cualquier opción del menú (Delegación de eventos)
     sidebar.addEventListener('click', (e) => {
-        const clickable = e.target.closest('.sidebar-link') || e.target.closest('.sidebar-brand') || e.target.closest('#closeShiftBtn');
+        const clickable = e.target.closest('.sidebar-link') || e.target.closest('.sidebar-brand') || e.target.closest('#logoutBtn');
         if (clickable && sidebarOpen) {
             toggleSidebar();
         }
@@ -1030,176 +954,38 @@ export function renderDashboard() {
 
     async function loadUserName() {
         const greetingEl = container.querySelector('#greetingName');
-        const storeName = localStorage.getItem('storeName');
         const businessId = localStorage.getItem('businessId');
-        const userEmail = localStorage.getItem('userEmail');
-        const currentShiftId = localStorage.getItem('currentShiftId');
+        const userEmail = (localStorage.getItem('userEmail') || auth.currentUser?.email || '').trim().toLowerCase();
+        const cachedName = userEmail ? localStorage.getItem(`userName_${userEmail}`) : null;
+        const empName = localStorage.getItem('employeeName') || cachedName || auth.currentUser?.displayName || "Administrador";
+        let businessName = localStorage.getItem('businessName') || "Almacén General";
 
-        // --- NUEVA LÓGICA: Priorizar datos del Turno Activo ---
-        if (currentShiftId && businessId) {
-            try {
-                const shiftDoc = await getDoc(doc(db, "businesses", businessId, "turnos", currentShiftId));
-                if (shiftDoc.exists()) {
-                    const shiftData = shiftDoc.data();
-                    const sEmp = shiftData.NOMBRE_USUARIO_LOGUEADO || "Empleado";
-                    const sStore = shiftData.NOMBRE_TIENDA || "Sede Principal";
-                    
-                    greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">👤 ${sEmp}</span><br><div style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${sStore}">${sStore}</div>`;
-                    
-                    // Actualizar localStorage para que otras partes del sistema lo tengan fresco
-                    localStorage.setItem('employeeName', sEmp);
-                    localStorage.setItem('storeName', sStore);
-                    if (userEmail) localStorage.setItem(`userName_${userEmail}`, sEmp);
-                }
-            } catch (e) {
-                console.error("Error cargando info del turno:", e);
-            }
-        } else {
-            const cachedName = userEmail ? localStorage.getItem(`userName_${userEmail}`) : null;
-            if (cachedName) {
-                greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">${cachedName}</span>${storeName ? `<br><div style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${storeName}">${storeName}</div>` : ''}`;
-            }
+        if (greetingEl) {
+            greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">👤 ${empName}</span><br><div style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${businessName}">${businessName}</div>`;
         }
 
-        // 2. Si es empleado, cargar datos específicos
-        if (isEmployee) {
-            // Mapa módulo → nav ID del sidebar
-            const MODULE_NAV = {
-                ventas:      'navVentas',
-                clientes:    'navClientes',
-                cobros:      'navCobros',
-                productos:   'navProductos',
-                compras:     'navCompras',
-                inventario:  'navInventarios',
-                proveedores: 'navProveedores',
-                reportes:    'navReportes',
-                empleados:   'navEmpleados',
-                tiendas:     'navTiendas',
-            };
-            const ALL_NAV_IDS = Object.values(MODULE_NAV);
-
-            // Ocultar todos los módulos primero, luego mostrar solo los permitidos
-            const applyModules = (modules) => {
-                ALL_NAV_IDS.forEach(navId => {
-                    const el = container.querySelector(`#${navId}`);
-                    if (el) el.parentElement.style.display = 'none';
-                });
-                modules.forEach(mod => {
-                    const navId = MODULE_NAV[mod];
-                    if (!navId) return;
-                    const el = container.querySelector(`#${navId}`);
-                    if (el) el.parentElement.style.display = '';
-                });
-            };
-
-            // Leer módulos del empleado desde Firestore
+        if (businessId) {
             try {
-                const userEmail = localStorage.getItem('userEmail') || auth.currentUser?.email;
-                if (userEmail && businessId) {
-                    const empQ = query(
-                        collection(db, "businesses", businessId, "employees"),
-                        where("email", "==", userEmail)
-                    );
-                    const empSnap = await getDocs(empQ);
-                    if (!empSnap.empty) {
-                        const empData = empSnap.docs[0].data();
-                        const modules = Array.isArray(empData.modules) && empData.modules.length > 0
-                            ? empData.modules
-                            : ['ventas', 'clientes']; // fallback mínimo para empleados legacy
-                        applyModules(modules);
-                    } else {
-                        // Empleado no encontrado → fallback conservador
-                        applyModules(['ventas', 'clientes']);
-                    }
-                }
-            } catch (e) {
-                console.error('Error cargando módulos del empleado:', e);
-                // Fallback al comportamiento anterior si falla Firestore
-                const restricted = ['navProveedores', 'navCompras', 'navInventarios', 'navEmpleados', 'navTiendas'];
-                restricted.forEach(id => {
-                    const el = container.querySelector(`#${id}`);
-                    if (el) el.parentElement.style.display = 'none';
-                });
-            }
+                const ownerDocSnap = await getDoc(doc(db, "businesses", businessId));
+                const isOwner = localStorage.getItem('isOwner') === 'true' || auth.currentUser?.uid === businessId;
 
-            const empNameLocal = localStorage.getItem('employeeName');
-            const empName = empNameLocal || (userEmail ? localStorage.getItem(`userName_${userEmail}`) : null) || (auth.currentUser?.displayName || "Empleado");
-            
-            // Solo sobreescribir si no lo hicimos en la carga del turno
-            if (!currentShiftId || !greetingEl.innerHTML.includes('👤')) {
-                greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">👤 ${empName}</span>${storeName ? `<br><div style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${storeName}">${storeName}</div>` : ''}`;
-            }
-            
-            // Guardar solo en caché vinculada al correo
-            if (userEmail) localStorage.setItem(`userName_${userEmail}`, empName);
-            
-            // LIMPIEZA: Ya no borramos employeeName porque causa conflictos en F5
-            localStorage.removeItem('userName');
-            localStorage.removeItem('businessName');
-
-            // 🔔 Campana en tiempo real: escuchar órdenes pendientes para esta tienda
-            const empStoreId = localStorage.getItem('storeId');
-            if (empStoreId && businessId) {
-                const pendingQ = query(
-                    collection(db, "businesses", businessId, "storeTransfers"),
-                    where("storeId", "==", empStoreId),
-                    where("status",  "==", "PENDIENTE")
-                );
-                onSnapshot(pendingQ, (snap) => {
-                    const count = snap.size;
-                    const bellBtn   = container.querySelector('#bellBtn');
-                    const bellBadge = container.querySelector('#bellBadge');
-                    if (!bellBtn) return;
-                    if (count > 0) {
-                        bellBadge.textContent = count;
-                        bellBadge.style.display = 'flex';
-                        bellBtn.title = `${count} orden(es) pendiente(s) por recibir`;
-                    } else {
-                        bellBadge.style.display = 'none';
-                    }
-                });
-
-                // Click en campana → va a Recibir Productos
-                const bellBtn = container.querySelector('#bellBtn');
-                if (bellBtn) {
-                    bellBtn.addEventListener('click', () => renderStoreReceive(mainContentArea));
-                }
-            }
-
-            return;
-        }
-
-        // 3. Si es Administrador (Dueño o Empleado con privilegios)
-        if (auth.currentUser || businessId) {
-            try {
-                const ownerDocRef = doc(db, "businesses", businessId);
-                const ownerDocSnap = await getDoc(ownerDocRef);
-                
-                const isOwner = auth.currentUser?.uid === businessId;
-                
-                if (isOwner) {
-                    const ownerName = ownerDocSnap.exists() ? (ownerDocSnap.data().ownerName || "Propietario") : "Propietario";
-                    const businessName = ownerDocSnap.exists() ? ownerDocSnap.data().name : "Mi Negocio";
-                    
-                    greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">👤 ${ownerName}</span><br><div style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${businessName}">${businessName}</div>`;
-                    
-                    if (userEmail) localStorage.setItem(`userName_${userEmail}`, ownerName);
-                } else {
-                    const empName = localStorage.getItem('employeeName') || cachedName || auth.currentUser?.displayName || "Administrador";
-                    const storeName = localStorage.getItem('storeName') || 'Sede Principal';
-                    
-                    greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">👤 ${empName}</span><br><div style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${storeName}">${storeName}</div>`;
-                    
-                    if (userEmail) localStorage.setItem(`userName_${userEmail}`, empName);
+                if (ownerDocSnap.exists()) {
+                    const bData = ownerDocSnap.data();
+                    businessName = bData.name || businessName;
+                    localStorage.setItem('businessName', businessName);
                 }
 
-                // LIMPIEZA DE RASTROS
-                localStorage.removeItem('userName');
-                localStorage.removeItem('businessName');
+                const displayName = isOwner
+                    ? (ownerDocSnap.exists() ? (ownerDocSnap.data().ownerName || ownerDocSnap.data().name || empName) : empName)
+                    : empName;
 
+                if (greetingEl) {
+                    greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">👤 ${displayName}</span><br><div style="font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${businessName}">${businessName}</div>`;
+                }
+                localStorage.setItem('employeeName', displayName);
+                if (userEmail) localStorage.setItem(`userName_${userEmail}`, displayName);
             } catch (error) {
                 console.error("Error cargando nombre:", error);
-                greetingEl.innerHTML = `<span style="font-size: 0.95rem; font-weight: bold; color: var(--text-main);">Administrador</span>`;
             }
         }
     }
@@ -1253,77 +1039,57 @@ export function renderDashboard() {
         });
     }
 
-    // Cerrar Sesión (Protección de sesión sin cerrar turno)
+    // Cerrar Sesión (con resumen de ventas del día del usuario logueado)
     const logoutBtn = container.querySelector('#logoutBtn');
     logoutBtn.addEventListener('click', async () => {
-        try {
-            if (document.fullscreenElement) {
-                await document.exitFullscreen().catch(e => console.log("Exit fullscreen error", e));
-            }
-            await auth.signOut();
-            localStorage.removeItem('businessId');
-            localStorage.removeItem('userRole');
-            localStorage.removeItem('storeId');
-            localStorage.removeItem('storeName');
-            localStorage.removeItem('employeeName');
-            localStorage.removeItem('businessName');
-            navigate('#entrar');
-        } catch (error) {
-            console.error("Error al cerrar sesión:", error);
-            navigate('#entrar');
-        }
-    });
-
-    // CERRAR TURNO (Arqueo y Cierre Definitivo)
-    const closeShiftBtn = container.querySelector('#closeShiftBtn');
-    closeShiftBtn.addEventListener('click', async () => {
-        const currentShiftId = localStorage.getItem('currentShiftId');
-        const shiftStartTime = localStorage.getItem('shiftStartTime');
-        const userEmail = localStorage.getItem('userEmail');
+        const userEmail = (localStorage.getItem('userEmail') || auth.currentUser?.email || '').trim().toLowerCase();
         const businessId = localStorage.getItem('businessId');
-        
-        if (!currentShiftId || !shiftStartTime) {
-            showNotification("No hay un turno activo registrado.", "error");
+
+        if (!businessId || !auth.currentUser) {
+            const savedTheme = localStorage.getItem('theme');
+            localStorage.clear();
+            if (savedTheme) localStorage.setItem('theme', savedTheme);
+            await auth.signOut().catch(() => {});
+            navigate('#entrar');
             return;
         }
 
-        closeShiftBtn.disabled = true;
-        closeShiftBtn.textContent = "Calculando...";
+        logoutBtn.disabled = true;
+        logoutBtn.textContent = "Calculando...";
 
         try {
-            const startTimestamp = new Date(shiftStartTime);
-            const currentStoreId = localStorage.getItem('storeId');
-            
-            // 1. Consultar número de tickets y ventas del turno (Filtro por fecha para optimizar velocidad)
+            const startOfDay = new Date();
+            startOfDay.setHours(0, 0, 0, 0);
+
+            // 1. Ventas de hoy del usuario logueado
             const qSales = query(
                 collection(db, "businesses", businessId, "sales"),
-                where("createdAt", ">=", startTimestamp)
+                where("createdAt", ">=", startOfDay)
             );
             const snapSales = await getDocs(qSales);
-            
+
             let totalTickets = 0;
             let creditosUSD = 0;
-            const currentShiftSaleIds = new Set();
-            
+            const todaySaleIds = new Set();
+
             snapSales.forEach(sDoc => {
                 const s = sDoc.data();
-                if (s.employeeEmail !== userEmail) return;
-                if (currentStoreId !== 'general' && s.storeId && s.storeId !== currentStoreId) return;
+                const empEmail = (s.employeeEmail || '').trim().toLowerCase();
+                if (!userEmail || empEmail !== userEmail) return;
                 const sDate = s.createdAt?.toDate ? s.createdAt.toDate() : new Date(s.createdAt);
-                if (sDate >= startTimestamp) {
+                if (sDate >= startOfDay) {
                     totalTickets++;
-                    currentShiftSaleIds.add(sDoc.id);
-                    
+                    todaySaleIds.add(sDoc.id);
                     if (s.status === 'credito' || s.status === 'abono') {
                         creditosUSD += (s.remainingUSD || 0);
                     }
                 }
             });
-            
-            // 2. Consultar Pagos del turno (Filtro por fecha para optimizar velocidad)
+
+            // 2. Pagos de hoy del usuario logueado
             const qPayments = query(
                 collection(db, "businesses", businessId, "payments"),
-                where("createdAt", ">=", startTimestamp)
+                where("createdAt", ">=", startOfDay)
             );
             const snapPayments = await getDocs(qPayments);
 
@@ -1331,7 +1097,7 @@ export function renderDashboard() {
                 BS: { EFECTIVO: 0, PUNTO: 0, PAGO_MOVIL: 0, BIO_PAGO: 0, TRANSFERENCIA: 0 },
                 USD: { EFECTIVO: 0, ZELLE: 0, PAYPAL: 0, BINANCE: 0 }
             };
-            
+
             let ventasBs = 0;
             let ventasUSD = 0;
             let recaudacionBs = 0;
@@ -1339,21 +1105,18 @@ export function renderDashboard() {
 
             snapPayments.forEach(pDoc => {
                 const p = pDoc.data();
-                if (p.employeeEmail !== userEmail) return;
-                if (currentStoreId !== 'general' && p.storeId && p.storeId !== currentStoreId) return;
-                
-                // Filtro manual por fecha del turno
+                const empEmail = (p.employeeEmail || '').trim().toLowerCase();
+                if (!userEmail || empEmail !== userEmail) return;
                 const pDate = p.createdAt?.toDate ? p.createdAt.toDate() : new Date(p.createdAt);
-                if (pDate < startTimestamp) return;
+                if (pDate < startOfDay) return;
 
                 const cur = p.currency === 'BS' ? 'BS' : 'USD';
                 const method = p.method || 'EFECTIVO';
                 if (totals[cur][method] !== undefined) {
                     totals[cur][method] += p.amount;
                 }
-                
-                // Clasificar en Ventas o Recaudación
-                if (p.saleId && currentShiftSaleIds.has(p.saleId)) {
+
+                if (p.saleId && todaySaleIds.has(p.saleId)) {
                     if (cur === 'BS') ventasBs += p.amount;
                     else ventasUSD += p.amount;
                 } else {
@@ -1362,8 +1125,8 @@ export function renderDashboard() {
                 }
             });
 
-            // 3. Mostrar Modal de Resumen
-            showShiftSummaryModal({
+            // 3. Mostrar Modal de Resumen del Día
+            showLogoutSummaryModal({
                 totalTickets,
                 ventasBs,
                 ventasUSD,
@@ -1372,71 +1135,42 @@ export function renderDashboard() {
                 creditosUSD,
                 totals,
                 onConfirm: async () => {
-                    // Cierre formal en Firestore
-                    await updateDoc(doc(db, "businesses", businessId, "turnos", currentShiftId), {
-                        ESTADO_TURNO: 'CERRADO',
-                        TIMESTAMP_CIERRE_TURNO: new Date().toISOString(),
-                        summary: {
-                            totalTickets,
-                            ventasBs,
-                            ventasUSD,
-                            recaudacionBs,
-                            recaudacionUSD,
-                            creditosUSD,
-                            totals
-                        }
-                    });
-
-                    // Limpieza total y Logout
-                    localStorage.clear();
                     if (document.fullscreenElement) {
                         await document.exitFullscreen().catch(e => console.log("Exit fullscreen error", e));
                     }
+                    const savedTheme = localStorage.getItem('theme');
+                    localStorage.clear();
+                    if (savedTheme) localStorage.setItem('theme', savedTheme);
                     await auth.signOut();
                     navigate('#entrar');
                 },
                 onCancel: () => {
-                    closeShiftBtn.disabled = false;
-                    closeShiftBtn.textContent = "🔒 Cerrar Turno";
+                    logoutBtn.disabled = false;
+                    logoutBtn.textContent = "🚪 Cerrar Sesión";
                 }
             });
-
         } catch (error) {
-            console.error("Error al cerrar turno:", error);
-            showNotification("Error: " + error.message, "error");
-            closeShiftBtn.disabled = false;
-            closeShiftBtn.textContent = "🔒 Cerrar Turno";
+            console.error("Error al preparar resumen de cierre:", error);
+            showNotification("No se pudo obtener el resumen; cerrando sesión...", "warning");
+            const savedTheme = localStorage.getItem('theme');
+            localStorage.clear();
+            if (savedTheme) localStorage.setItem('theme', savedTheme);
+            await auth.signOut().catch(() => {});
+            navigate('#entrar');
         }
     });
 
-    function showShiftSummaryModal({ totalTickets, ventasBs, ventasUSD, recaudacionBs, recaudacionUSD, creditosUSD, totals, onConfirm, onCancel }) {
+    function showLogoutSummaryModal({ totalTickets, ventasBs, ventasUSD, recaudacionBs, recaudacionUSD, creditosUSD, totals, onConfirm, onCancel }) {
         const modal = document.createElement('div');
         modal.style = "position: fixed; inset: 0; background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(8px); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 1.5rem;";
         
         const fmt = (n) => (n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        
-        const fondoBs = parseFloat(localStorage.getItem('fondoBs')) || 0;
-        const fondoUSD = parseFloat(localStorage.getItem('fondoUSD')) || 0;
 
         modal.innerHTML = `
-            <div class="card" style="width: 100%; max-width: 500px; max-height: 90vh; overflow-y: auto; border-top: 5px solid #f59e0b;">
+            <div class="card" style="width: 100%; max-width: 500px; max-height: 90vh; overflow-y: auto; border-top: 5px solid var(--primary);">
                 <div style="text-align: center; margin-bottom: 1.5rem;">
-                    <h2 style="color: #f59e0b;">Resumen de Cierre de Turno</h2>
-                    <p class="text-muted">Verifique sus totales antes de confirmar</p>
-                </div>
-
-                <div style="background: rgba(59, 130, 246, 0.05); padding: 1rem; border-radius: 8px; margin-bottom: 1.5rem; text-align: center; border: 1px solid rgba(59, 130, 246, 0.2);">
-                    <p style="margin: 0 0 0.5rem 0; font-size: 0.9rem; font-weight: bold; color: var(--primary);">Fondo de Caja (Efectivo Inicial)</p>
-                    <div style="display: flex; justify-content: space-around;">
-                        <div>
-                            <p style="margin: 0; font-size: 0.85rem; opacity: 0.8;">Bs.</p>
-                            <p style="margin: 0; font-size: 1.2rem; font-weight: bold; color: var(--text-main);">Bs. ${fmt(fondoBs)}</p>
-                        </div>
-                        <div>
-                            <p style="margin: 0; font-size: 0.85rem; opacity: 0.8;">USD ($)</p>
-                            <p style="margin: 0; font-size: 1.2rem; font-weight: bold; color: var(--success);">$ ${fmt(fondoUSD)}</p>
-                        </div>
-                    </div>
+                    <h2 style="color: var(--primary);">Resumen de Ventas del Día</h2>
+                    <p class="text-muted">Reporte de tus operaciones antes de cerrar sesión</p>
                 </div>
 
                 <div style="background: rgba(245, 158, 11, 0.05); padding: 1rem; border-radius: 8px; margin-bottom: 1.5rem; text-align: center; border: 1px solid rgba(245, 158, 11, 0.2);">
@@ -1446,17 +1180,17 @@ export function renderDashboard() {
                             <p style="margin: 0.2rem 0 0 0; font-size: 1.3rem; font-weight: 800; color: var(--primary);">${totalTickets}</p>
                         </div>
                         <div>
-                            <p style="margin: 0; font-size: 0.8rem; opacity: 0.8; line-height: 1.2;">Total<br>Ventas Bs</p>
+                            <p style="margin: 0; font-size: 0.8rem; opacity: 0.8; line-height: 1.2;">Total<br>Cobrado Bs</p>
                             <p style="margin: 0.2rem 0 0 0; font-size: 1.1rem; font-weight: bold; color: var(--text-main);">Bs. ${fmt(ventasBs + recaudacionBs)}</p>
                         </div>
                         <div>
-                            <p style="margin: 0; font-size: 0.8rem; opacity: 0.8; line-height: 1.2;">Total<br>Ventas $</p>
+                            <p style="margin: 0; font-size: 0.8rem; opacity: 0.8; line-height: 1.2;">Total<br>Cobrado $</p>
                             <p style="margin: 0.2rem 0 0 0; font-size: 1.1rem; font-weight: bold; color: var(--success);">$ ${fmt(ventasUSD + recaudacionUSD)}</p>
                         </div>
                     </div>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 2rem;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1.75rem;">
                     <div>
                         <h4 style="border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; margin-bottom: 0.75rem;">Detalle Bs.</h4>
                         <div style="display: grid; gap: 0.4rem; font-size: 0.9rem;">
@@ -1478,42 +1212,39 @@ export function renderDashboard() {
                     </div>
                 </div>
 
-                <div style="background: rgba(239, 68, 68, 0.05); padding: 1rem; border-radius: 8px; border: 1px dashed var(--danger); margin-bottom: 2rem;">
-                    <p style="margin: 0; font-size: 0.85rem; color: var(--danger); text-align: center; font-weight: 500;">
-                        ⚠️ Al confirmar, el turno se cerrará permanentemente y la sesión finalizará.
-                    </p>
+                ${creditosUSD > 0 ? `
+                <div style="background: rgba(239, 68, 68, 0.06); padding: 0.75rem 1rem; border-radius: 8px; margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: center; font-size: 0.9rem;">
+                    <span>Créditos / Saldo pendiente generado hoy:</span>
+                    <strong style="color: var(--danger);">$ ${fmt(creditosUSD)}</strong>
                 </div>
+                ` : ''}
 
                 <div style="display: flex; gap: 1rem;">
-                    <button id="cancelShiftClose" class="btn btn-outline" style="flex: 1;">Cancelar</button>
-                    <button id="confirmShiftClose" class="btn btn-primary" style="flex: 1; background-color: #f59e0b; border-color: #f59e0b;">Aceptar y Cerrar</button>
+                    <button id="cancelLogoutSummary" class="btn btn-outline" style="flex: 1;">Volver</button>
+                    <button id="confirmLogoutSummary" class="btn btn-primary" style="flex: 1;">Confirmar y Cerrar Sesión</button>
                 </div>
             </div>
         `;
 
         document.body.appendChild(modal);
 
-        modal.querySelector('#cancelShiftClose').onclick = () => {
+        modal.querySelector('#cancelLogoutSummary').onclick = () => {
             modal.remove();
             onCancel();
         };
 
-        modal.querySelector('#confirmShiftClose').onclick = async () => {
-            const btn = modal.querySelector('#confirmShiftClose');
+        modal.querySelector('#confirmLogoutSummary').onclick = async () => {
+            const btn = modal.querySelector('#confirmLogoutSummary');
             btn.disabled = true;
-            btn.textContent = "Cerrando...";
+            btn.textContent = "Cerrando sesión...";
             try {
                 await onConfirm();
                 modal.remove();
             } catch (error) {
-                console.error("Error confirmando cierre:", error);
+                console.error("Error cerrando sesión:", error);
                 btn.disabled = false;
-                btn.textContent = "¡Error! Intentar de nuevo";
-                if (typeof showNotification === 'function') {
-                    showNotification("Error: " + error.message, "error");
-                } else {
-                    alert("Error: " + error.message);
-                }
+                btn.textContent = "Reintentar";
+                showNotification("Error: " + error.message, "error");
             }
         };
     }
@@ -1578,7 +1309,6 @@ export function renderDashboard() {
                         bcvDisplay.textContent = `Bs. ${parseFloat(existingRate).toLocaleString('es-VE', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
                         bcvDisplay.className = 'bcv-value success';
                     }
-                    checkFondoDeCaja();
                     return { success: true };
                 } else {
                     if (currentEditCount >= 3) {
@@ -1619,8 +1349,6 @@ export function renderDashboard() {
             // Recargar para que los precios se actualicen
             const evt = new Event('hashchange');
             window.dispatchEvent(evt);
-            
-            checkFondoDeCaja();
             
             return { success: true };
         } catch (error) {
@@ -1834,113 +1562,10 @@ export function renderDashboard() {
             // Auto-guardar siempre, independientemente del rol, para no detener al usuario
             fetchBcvRate(true);
         } else {
-            checkFondoDeCaja();
+            // Fondo de caja eliminado
         }
         listenToBcvRateUpdates();
     }, 1500);
-
-    async function checkFondoDeCaja() {
-        const currentShiftId = localStorage.getItem('currentShiftId');
-        if (!currentShiftId) return;
-        
-        const fondoSetKey = 'fondoDeCajaSet_' + currentShiftId;
-        if (localStorage.getItem(fondoSetKey) === 'true') return;
-
-        // Check Firestore to see if it was already set (e.g., from another PC)
-        const businessId = localStorage.getItem('businessId');
-        if (businessId) {
-            try {
-                const shiftSnap = await getDoc(doc(db, "businesses", businessId, "turnos", currentShiftId));
-                if (shiftSnap.exists() && shiftSnap.data().ESTADO_TURNO === 'ABIERTO') {
-                    const data = shiftSnap.data();
-                    // Si ya se cargó en la base de datos, sincronizar y evitar el modal
-                    if (data.fondoBs !== undefined || data.fondoUSD !== undefined) {
-                        localStorage.setItem(fondoSetKey, 'true');
-                        localStorage.setItem('fondoBs', data.fondoBs || 0);
-                        localStorage.setItem('fondoUSD', data.fondoUSD || 0);
-                        return;
-                    }
-                }
-            } catch (err) {
-                console.warn("Error verificando fondo en BD:", err);
-            }
-        }
-        
-        // Modal para Fondo de Caja
-        const modal = document.createElement('div');
-        modal.style = "position: fixed; inset: 0; background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(8px); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 1.5rem;";
-        
-        modal.innerHTML = `
-            <div class="card" style="width: 100%; max-width: 400px; border-top: 5px solid var(--primary); padding-top: 2rem;">
-                <div style="text-align: center; margin-bottom: 1.5rem;">
-                    <h2 style="color: var(--primary);">Fondo de Caja</h2>
-                    <p class="text-muted">Ingrese el efectivo inicial para dar vueltos</p>
-                </div>
-                <form id="fondoCajaForm">
-                    <div class="form-group" style="margin-bottom: 1rem;">
-                        <label>Efectivo en Caja (Bs.)</label>
-                        <input type="text" id="fondoBs" class="form-control" value="0,00" required style="font-size: 1.2rem; text-align: center;">
-                    </div>
-                    <div class="form-group" style="margin-bottom: 1.5rem;">
-                        <label>Efectivo en Caja ($)</label>
-                        <input type="text" id="fondoUSD" class="form-control" value="0,00" required style="font-size: 1.2rem; text-align: center;">
-                    </div>
-                    <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.8rem; font-size: 1.1rem;">Guardar Fondo</button>
-                </form>
-            </div>
-        `;
-        document.body.appendChild(modal);
-        
-        const fBsInput = modal.querySelector('#fondoBs');
-        const fUSDInput = modal.querySelector('#fondoUSD');
-        
-        // Resaltar al enfocar
-        fBsInput.addEventListener('focus', function() { this.select(); });
-        fUSDInput.addEventListener('focus', function() { this.select(); });
-        
-        const applyAtmFormat = (e) => {
-            let value = e.target.value.replace(/\D/g, '');
-            if (value === '') { e.target.value = '0,00'; return; }
-            let floatValue = parseFloat(value) / 100;
-            e.target.value = floatValue.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        };
-        
-        fBsInput.addEventListener('input', applyAtmFormat);
-        fUSDInput.addEventListener('input', applyAtmFormat);
-        
-        modal.querySelector('#fondoCajaForm').addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const btn = e.target.querySelector('button');
-            btn.disabled = true;
-            btn.textContent = "Guardando...";
-            
-            const fBs = parseFloat(fBsInput.value.replace(/\./g, '').replace(',', '.')) || 0;
-            const fUSD = parseFloat(fUSDInput.value.replace(/\./g, '').replace(',', '.')) || 0;
-            
-            try {
-                const businessId = localStorage.getItem('businessId');
-                if (currentShiftId) {
-                    await updateDoc(doc(db, "businesses", businessId, "turnos", currentShiftId), {
-                        fondoBs: fBs,
-                        fondoUSD: fUSD,
-                        activeDeviceId: null
-                    });
-                }
-                
-                localStorage.setItem(fondoSetKey, 'true');
-                localStorage.setItem('fondoBs', fBs);
-                localStorage.setItem('fondoUSD', fUSD);
-                
-                modal.remove();
-                showNotification("Fondo de caja guardado con éxito.", "success");
-            } catch (err) {
-                console.error("Error guardando fondo de caja:", err);
-                showNotification("Error al guardar: " + err.message, "error");
-                btn.disabled = false;
-                btn.textContent = "Guardar Fondo";
-            }
-        });
-    }
 
     // Toggle Chat y Lógica de Inactividad
     const chatSidebar = container.querySelector('#chatSidebar');
@@ -2065,38 +1690,9 @@ export function renderDashboard() {
         activeChatName.textContent = "General";
         let firstLoad = true;
 
-        // Obtener el nombre del remitente con máxima precisión
-        let senderName = isAdmin ? "Administración" : "Sucursal...";
-        try {
-            if (isAdmin) {
-                senderName = "Administración";
-            } else {
-                // PRIMERO: Intentar obtener el storeId de la sesión activa (el que eligen al entrar)
-                const sessionStoreId = localStorage.getItem('storeId');
-                
-                if (sessionStoreId) {
-                    const storeSnap = await getDoc(doc(db, "businesses", businessId, "stores", sessionStoreId));
-                    if (storeSnap.exists()) {
-                        senderName = storeSnap.data().name;
-                    }
-                } else {
-                    // SEGUNDO: Si no hay en sesión, intentar del perfil de usuario
-                    const userSnap = await getDoc(doc(db, "users", currentUserId));
-                    if (userSnap.exists()) {
-                        const userData = userSnap.data();
-                        if (userData.storeId) {
-                            const storeSnap = await getDoc(doc(db, "businesses", businessId, "stores", userData.storeId));
-                            senderName = storeSnap.exists() ? storeSnap.data().name : userData.name;
-                        } else {
-                            senderName = userData.name || "Colaborador";
-                        }
-                    }
-                }
-            }
-        } catch (e) { 
-            console.error("Error obteniendo nombre:", e);
-            senderName = "Sucursal";
-        }
+        // Obtener el nombre del remitente
+        const userEmail = (localStorage.getItem('userEmail') || auth.currentUser?.email || '').trim().toLowerCase();
+        const senderName = localStorage.getItem('employeeName') || (userEmail ? localStorage.getItem(`userName_${userEmail}`) : null) || auth.currentUser?.displayName || "Administrador";
 
         const q = query(
             collection(db, "businesses", businessId, "global_chat"),
@@ -2175,29 +1771,13 @@ export function renderDashboard() {
             const text = chatInput.value.trim();
             if (!text) return;
 
-            // Asegurar que tenemos el nombre antes de enviar
-            if (!senderName || senderName.includes("...")) {
-                try {
-                    const userSnap = await getDoc(doc(db, "users", currentUserId));
-                    if (userSnap.exists()) {
-                        const userData = userSnap.data();
-                        if (role === 'admin') {
-                            senderName = "Administración";
-                        } else if (userData.storeId) {
-                            const storeSnap = await getDoc(doc(db, "businesses", businessId, "stores", userData.storeId));
-                            senderName = storeSnap.exists() ? storeSnap.data().name : "Sucursal";
-                        }
-                    }
-                } catch (err) { senderName = "Usuario"; }
-            }
-
             chatInput.value = '';
             try {
                 await addDoc(collection(db, "businesses", businessId, "global_chat"), {
                     text,
                     senderId: currentUserId,
-                    senderName: senderName || (role === 'admin' ? "Administración" : "Tienda"),
-                    senderRole: role,
+                    senderName: senderName || "Administrador",
+                    senderRole: 'admin',
                     createdAt: serverTimestamp()
                 });
             } catch (error) {
