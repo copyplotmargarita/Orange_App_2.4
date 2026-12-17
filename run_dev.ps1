@@ -13,6 +13,9 @@ try {
         $localPath = $request.Url.LocalPath.TrimStart('/')
         if ($localPath -eq "") { $localPath = "index.html" }
 
+        $response.Headers.Add("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        $response.Headers.Add("Pragma", "no-cache")
+
         $filePath = Join-Path (Get-Location) $localPath
 
         if (Test-Path $filePath -PathType Leaf) {

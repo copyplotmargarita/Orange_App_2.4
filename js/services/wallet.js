@@ -20,8 +20,8 @@ export async function updateWalletBalance(businessId, clientId, amountUSD, type,
     
     const employeeEmail = localStorage.getItem('userEmail') || 'Desconocido';
     const employeeName = localStorage.getItem(`userName_${employeeEmail}`) || localStorage.getItem('employeeName') || localStorage.getItem('userName') || 'Usuario';
-    const storeId = localStorage.getItem('storeId') || 'general';
-    const storeName = localStorage.getItem('storeName') || 'Sede Principal';
+    const storeId = 'general';
+    const storeName = 'Almacén General';
 
     await runTransaction(db, async (transaction) => {
         const clientDoc = await transaction.get(clientRef);

@@ -238,9 +238,7 @@ export function renderPurchases(container) {
                     <h2 style="color: var(--primary); font-size: 1.5rem; font-weight: 800; margin-bottom: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;">🧾 Cuentas por Pagar</h2>
                 </div>
                 <div class="purchases-header-row2" style="display: flex; gap: 0.75rem; align-items: center; margin-left: auto;">
-                    ${role !== 'employee' ? `
                     <button class="btn btn-primary hide-on-desktop hide-on-mobile" id="historyPurchaseBtn" style="width: auto; padding: 0 1rem; height: 42px; font-weight: 700; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;">📜 Historial</button>
-                    ` : ''}
                     <button class="btn btn-primary" id="addPurchaseBtn" style="width: auto; padding: 0 1rem; height: 42px; font-weight: 700; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;">
                         <span class="desktop-text">+ Cargar Compra</span>
                         <span style="font-size: 1.5rem; display: none;" class="mobile-icon">➕</span>
@@ -2788,19 +2786,8 @@ export function renderPurchases(container) {
             btn.textContent = 'Procesando...';
 
             const businessId = localStorage.getItem('businessId');
-            const currentShiftId = localStorage.getItem('currentShiftId');
-            let creatorName = localStorage.getItem('employeeName') || localStorage.getItem('userRole') || 'admin';
-            
-            if (currentShiftId) {
-                try {
-                    const shiftDoc = await getDoc(doc(db, "businesses", businessId, "turnos", currentShiftId));
-                    if (shiftDoc.exists() && shiftDoc.data().NOMBRE_USUARIO_LOGUEADO) {
-                        creatorName = shiftDoc.data().NOMBRE_USUARIO_LOGUEADO;
-                    }
-                } catch (e) {
-                    console.error("Error al buscar el turno para el creador:", e);
-                }
-            }
+            const userEmail = localStorage.getItem('userEmail') || auth.currentUser?.email;
+            const creatorName = localStorage.getItem('employeeName') || (userEmail ? localStorage.getItem(`userName_${userEmail}`) : null) || auth.currentUser?.displayName || 'Administrador';
             
             // Build purchase object
             let purchaseData = {};

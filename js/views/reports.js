@@ -13,14 +13,7 @@ import {
 
 export function renderReports(container) {
     const businessId = localStorage.getItem('businessId');
-    const role = localStorage.getItem('userRole');
 
-    if (role !== 'admin') {
-        container.innerHTML = '<div class="alert alert-danger">Acceso restringido solo para administradores.</div>';
-        return;
-    }
-
-    let stores = [];
     let suppliersData = [];
     let creditorsData = [];
     let clientsData = [];
@@ -32,13 +25,11 @@ export function renderReports(container) {
     async function init() {
         // Load base data
         try {
-            const [storesSnap, suppliersSnap, creditorsSnap, clientsSnap] = await Promise.all([
-                getDocs(collection(db, "businesses", businessId, "stores")),
+            const [suppliersSnap, creditorsSnap, clientsSnap] = await Promise.all([
                 getDocs(collection(db, "businesses", businessId, "suppliers")),
                 getDocs(collection(db, "businesses", businessId, "creditors")),
                 getDocs(collection(db, "businesses", businessId, "clients"))
             ]);
-            stores = storesSnap.docs.map(doc => ({id: doc.id, ...doc.data()})).sort((a,b)=>a.name.localeCompare(b.name));
             suppliersData = suppliersSnap.docs.map(doc => ({id: doc.id, ...doc.data()}));
             creditorsData = creditorsSnap.docs.map(doc => ({id: doc.id, ...doc.data()}));
             clientsData = clientsSnap.docs.map(doc => ({id: doc.id, ...doc.data()})).sort((a,b)=>(a.fullName || a.name || '').localeCompare(b.fullName || b.name || ''));
@@ -109,14 +100,6 @@ export function renderReports(container) {
                                 <option value="client_payments">Pagos por Cliente</option>
                             </select>
                         </div>
-                        <div class="form-group" id="storeSelectGroup">
-                            <label>🏪 Tienda</label>
-                            <select id="storeSelect" class="form-control">
-                                <option value="all">Todas las Tiendas</option>
-                                <option value="general">Almacén General</option>
-                                ${stores.map(s => `<option value="${s.id}">${s.name}</option>`).join('')}
-                            </select>
-                        </div>
                         <div class="form-group" id="clientSearchGroup" style="display: none; position: relative;">
                             <label>👤 Cliente</label>
                             <input type="text" id="clientSearchInput" class="form-control" placeholder="Buscar cliente (min 2 letras)..." autocomplete="off">
@@ -178,19 +161,16 @@ export function renderReports(container) {
         container.querySelector('#btnExportExcel').onclick = exportToExcel;
         container.querySelector('#btnExportPDF').onclick = exportToPDF;
 
-        // Dynamic toggle between Store select and Client search
+        // Dynamic toggle for Client search
         const typeSelect = container.querySelector('#typeSelect');
-        const storeSelectGroup = container.querySelector('#storeSelectGroup');
         const clientSearchGroup = container.querySelector('#clientSearchGroup');
         const clientSearchInput = container.querySelector('#clientSearchInput');
         const clientDropdown = container.querySelector('#clientDropdown');
 
         typeSelect.addEventListener('change', () => {
             if (typeSelect.value === 'client_payments') {
-                storeSelectGroup.style.display = 'none';
                 clientSearchGroup.style.display = 'block';
             } else {
-                storeSelectGroup.style.display = 'block';
                 clientSearchGroup.style.display = 'none';
             }
         });
@@ -260,7 +240,6 @@ export function renderReports(container) {
 
     async function executeQuery() {
         const type = document.getElementById('typeSelect').value;
-        const storeId = document.getElementById('storeSelect').value;
         const from = document.getElementById('dateFrom').value;
         const to = document.getElementById('dateTo').value;
         const results = document.getElementById('resultsContent');
@@ -395,11 +374,6 @@ export function renderReports(container) {
                     p.date = pDate; // Normalizamos para la tabla
                     return pDate >= from && pDate <= to;
                 });
-            }
-            
-            // Filter by store
-            if (storeId !== 'all') {
-                items = items.filter(i => i.storeId === storeId);
             }
             
             // Sort by Client (Sales) or Supplier (Purchases) A-Z, then newest to oldest

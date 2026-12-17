@@ -2,64 +2,55 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ==========================================
-    // ACCESO A LA COLECCIÓN GLOBAL BCV
-    // ==========================================
+    function isBusinessMember(businessId) {
+      return request.auth != null && (
+        request.auth.uid == businessId ||
+        (exists(/databases/$(database)/documents/user_accounts/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/user_accounts/$(request.auth.uid)).data.businessId == businessId &&
+         get(/databases/$(database)/documents/user_accounts/$(request.auth.uid)).data.status == 'ACTIVO') ||
+        ('businessId' in request.auth.token &&
+         'employeeId' in request.auth.token &&
+         request.auth.token.businessId == businessId &&
+         get(/databases/$(database)/documents/businesses/$(businessId)/employees/$(request.auth.token.employeeId)).data.status == 'ACTIVO')
+      );
+    }
+
+    match /user_accounts/{userId} {
+      allow read: if request.auth != null && (request.auth.uid == userId || isBusinessMember(resource.data.businessId));
+      allow create: if request.auth != null && isBusinessMember(request.resource.data.businessId);
+      allow update, delete: if request.auth != null && isBusinessMember(resource.data.businessId);
+    }
+
     match /global_bcv_history/{document=**} {
       allow read, write: if request.auth != null;
     }
-    
-    // ==========================================
-    // AISLAMIENTO MULTI-TENANT (POR NEGOCIO)
-    // ==========================================
+
     match /businesses/{businessId} {
-      
-        // Lectura pública temporal para login de empleados
-        // ⚠️ SOLO para testing, quitar en producción
-        allow read: if true;
-      
-      allow write: if request.auth != null && request.auth.uid == businessId;
-      
-      // REGLA OPTIMIZADA: Los empleados solo pueden ser leídos y gestionados por miembros de su propio Tenant
+      allow read: if true;
+      allow write: if isBusinessMember(businessId);
+
       match /employees/{employeeId} {
-        // Lectura pública temporal para verificar PIN
-        // ⚠️ SOLO para testing, quitar en producción
         allow read: if true;
-        allow create, update: if request.auth != null && 
-                     request.auth.token.businessId == businessId &&
-                     (request.auth.token.role in ['owner', 'Propietario', 'Administrador']);
+        allow create, update, delete: if isBusinessMember(businessId);
       }
-      
-      // ==========================================
-      // EXCEPCIONES PARA FORMULARIOS PÚBLICOS (Con protección de Update/Delete)
-      // ==========================================
+
       match /clients/{clientId} {
-        allow create: if true; // Habilita la prospección pública
-        allow get, update, delete: if request.auth != null && 
-                      (request.auth.uid == businessId || request.auth.token.businessId == businessId); 
+        allow create: if true;
+        allow read, update, delete: if isBusinessMember(businessId);
       }
-      
+
       match /suppliers/{supplierId} {
         allow create: if true;
-        allow get, update, delete: if request.auth != null && 
-                      (request.auth.uid == businessId || request.auth.token.businessId == businessId);
+        allow read, update, delete: if isBusinessMember(businessId);
       }
-      
+
       match /system_notifications/{notifId} {
-        allow create: if true; 
-        allow read, update, delete: if request.auth != null && 
-                                    (request.auth.uid == businessId || request.auth.token.businessId == businessId);
+        allow create: if true;
+        allow read, update, delete: if isBusinessMember(businessId);
       }
-      
-      // ==========================================
-      // ACCESO TOTAL PROTEGIDO PARA SUBCOLECCIONES (Ventas, Inventarios, Cajas, Tiendas)
-      // ==========================================
+
       match /{subcollection}/{document=**} {
-        allow read, write: if request.auth != null && (
-            request.auth.uid == businessId || 
-            (request.auth.token.businessId == businessId && 
-             get(/databases/$(database)/documents/businesses/$(businessId)/employees/$(request.auth.token.employeeId)).data.status == 'ACTIVO')
-        );
+        allow read, write: if isBusinessMember(businessId);
       }
     }
   }
