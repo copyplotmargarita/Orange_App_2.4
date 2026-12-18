@@ -101,14 +101,27 @@ export function renderSales(container, preSelectedClient = null) {
     let selectedClient = preSelectedClient || (settings.type === 'venta' ? CLIENTE_GENERICO : null);
     let clientDebt = 0;
     let searchProductTerm = '';
-    let tmr = new Date();
-    tmr.setDate(tmr.getDate() + 1);
-    let deliveryDate = `${tmr.getFullYear()}-${String(tmr.getMonth() + 1).padStart(2, '0')}-${String(tmr.getDate()).padStart(2, '0')}`;
+    let deliveryDate = '';
     
     let dailySales = [];
     let dailyPayments = [];
     let allPedidos = [];
+    let hasPausedSales = false;
     let ordersSearchTerm = '';
+    const getPauseIconSvg = (size = 22) => `
+        <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5" />
+            <line x1="10" y1="8.2" x2="10" y2="15.8" stroke-width="2.2" />
+            <line x1="14" y1="8.2" x2="14" y2="15.8" stroke-width="2.2" />
+        </svg>
+    `;
+    const getRecoverIconSvg = (size = 22) => `
+        <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.8 12A8.2 8.2 0 1 1 6.2 17.8" />
+            <polyline points="1.8 10 3.8 12.5 6.3 10.5" />
+            <path d="M12 7.8v4.4l3 2" />
+        </svg>
+    `;
     const getToday = () => new Date().toLocaleDateString('sv-SE');
     let productionStartDate = getToday();
     let productionEndDate = getToday();
@@ -265,9 +278,10 @@ export function renderSales(container, preSelectedClient = null) {
             // Listen for paused sales to toggle pulse animation
             const pausedQuery = query(collection(db, "businesses", businessId, "paused_sales"));
             onSnapshot(pausedQuery, (snap) => {
+                hasPausedSales = !snap.empty;
                 const btn = container.querySelector('#recoverSaleBtn');
                 if (btn) {
-                    if (!snap.empty) {
+                    if (hasPausedSales) {
                         btn.classList.add('pulse-recover-btn');
                     } else {
                         btn.classList.remove('pulse-recover-btn');
@@ -666,6 +680,8 @@ export function renderSales(container, preSelectedClient = null) {
         const isGenericClient = selectedClient && selectedClient.id === 'GENERICO';
         const rawSaleStatus = container.querySelector('#saleStatus')?.value || (payments.length === 0 ? 'contado' : 'abono');
         const saleStatus = (isGenericClient && settings.type !== 'presupuesto') ? 'contado' : rawSaleStatus;
+        const isMayorLocked = settings.priceType === 'precioMayor';
+        if (isMayorLocked && settings.target !== 'mayor') settings.target = 'mayor';
 
         // Responsive classes logic
         const isMobileStep1 = currentMobileStep === 1 ? 'block' : 'hidden lg:block';
@@ -725,12 +741,18 @@ export function renderSales(container, preSelectedClient = null) {
                                     </svg>
                                 </button>
                             </div>
-                            <div class="flex items-center gap-2 w-full lg:w-auto lg:flex-1 lg:max-w-xs lg:ml-auto">
+                            <div class="flex items-center gap-2 w-full lg:w-auto lg:flex-1 lg:max-w-md lg:ml-auto">
                                 <button id="btnBackFromStep2" class="lg:hidden btn btn-icon material-symbols-outlined text-white hover:bg-white/10 rounded-full w-10 h-10 flex-shrink-0 flex items-center justify-center bg-surface-container-highest border border-outline-variant">arrow_back</button>
-                                <div class="relative flex items-center bg-surface-container-high rounded-xl px-md h-10 border border-outline-variant w-full">
+                                <div class="relative flex items-center bg-surface-container-high rounded-xl px-md h-10 border border-outline-variant w-full min-w-0">
                                     <span class="material-symbols-outlined text-outline">search</span>
                                     <input id="productSearch" class="bg-transparent border-none focus:ring-0 text-body-md w-full ml-sm text-on-surface placeholder-outline" placeholder="Buscar producto..." type="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" value="${searchProductTerm}">
                                 </div>
+                                <button id="pauseSaleBtn" class="hidden lg:inline-flex btn btn-outline flex-shrink-0" title="Pausar" aria-label="Pausar" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; align-items: center; justify-content: center;">
+                                    ${getPauseIconSvg(22)}
+                                </button>
+                                <button id="recoverSaleBtn" class="hidden lg:inline-flex btn btn-outline flex-shrink-0 ${hasPausedSales ? 'pulse-recover-btn' : ''}" title="Recuperar" aria-label="Recuperar" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; align-items: center; justify-content: center;">
+                                    ${getRecoverIconSvg(22)}
+                                </button>
                             </div>
                         </div>
                         ${(cachedProductListElement && lastSearchState === currentSearchState) 
@@ -748,44 +770,27 @@ export function renderSales(container, preSelectedClient = null) {
                 <aside class="w-full lg:w-[400px] xl:w-[450px] bg-surface-container-low border-l border-outline-variant ${asideIsVisible} flex-col h-full overflow-y-auto custom-scrollbar shadow-2xl z-40">
                     
                     <!-- PASO 1: Configuración de Venta -->
-                    <div class="p-md border-b border-outline-variant ${isMobileStep1}">
-                        <div class="hidden lg:flex justify-between items-center mb-md">
-                            <h3 class="font-headline-md text-headline-md text-on-surface m-0">Detalles de Venta</h3>
-                            <div class="flex gap-2">
-                                <button id="pauseSaleBtn" class="btn btn-primary" style="width: auto; flex: none; font-weight: 700; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 1rem; font-size: 0.85rem; gap: 0.4rem;">
-                                    <span class="material-symbols-outlined" style="font-size: 16px;">pause</span>
-                                    <span>Pausar</span>
-                                </button>
-                                <button id="recoverSaleBtn" class="btn btn-primary" style="width: auto; flex: none; font-weight: 700; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 1rem; font-size: 0.85rem; gap: 0.4rem;">
-                                    <span class="material-symbols-outlined" style="font-size: 16px;">folder_open</span>
-                                    <span>Recuperar</span>
-                                </button>
-                            </div>
-                        </div>
-                    
-                        <div class="grid grid-cols-2 gap-sm mb-md">
-                            <div class="form-group">
-                                <label class="text-label-bold font-label-bold text-outline uppercase">Operación</label>
-                                <select id="saleType" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none">
+                    <div class="p-md border-b border-outline-variant ${isMobileStep1} lg:border-b-0 lg:px-md lg:pt-sm lg:pb-1">
+                        <div class="grid grid-cols-2 gap-x-sm gap-y-md mb-md lg:grid-cols-4 lg:gap-2 lg:mb-0">
+                            <div class="form-group order-1 lg:order-1">
+                                <label class="text-label-bold font-label-bold text-outline uppercase lg:text-[10px] lg:leading-tight block">Operación</label>
+                                <select id="saleType" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 lg:text-xs lg:px-1.5 lg:py-1.5 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none">
                                     <option value="venta" ${settings.type === 'venta' ? 'selected' : ''}>Venta</option>
                                     <option value="presupuesto" ${settings.type === 'presupuesto' ? 'selected' : ''}>Presupuesto</option>
                                     <option value="pedido" ${settings.type === 'pedido' ? 'selected' : ''}>Pedidos</option>
                                 </select>
                             </div>
-                            <div class="form-group">
-                                <label class="text-label-bold font-label-bold text-outline uppercase">Tipo Precio</label>
-                                <select id="priceType" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none">
+                            <div class="form-group order-2 lg:order-3">
+                                <label class="text-label-bold font-label-bold text-outline uppercase lg:text-[10px] lg:leading-tight block"><span class="lg:hidden">Tipo Precio</span><span class="hidden lg:inline">Precio</span></label>
+                                <select id="priceType" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 lg:text-xs lg:px-1.5 lg:py-1.5 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none">
                                     <option value="precioDetal" ${settings.priceType === 'precioDetal' ? 'selected' : ''}>Detal</option>
                                     <option value="precioMayor" ${settings.priceType === 'precioMayor' ? 'selected' : ''}>Mayor</option>
                                     <option value="precioSpecial" ${settings.priceType === 'precioSpecial' ? 'selected' : ''}>Especial</option>
                                 </select>
                             </div>
-                        </div>
-
-                        <div class="grid grid-cols-2 gap-sm mb-md">
-                            <div class="form-group">
-                                <label class="text-label-bold font-label-bold text-outline uppercase">Estado de Venta</label>
-                                <select id="saleStatus" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none" ${settings.type === 'presupuesto' ? 'disabled' : ''}>
+                            <div class="form-group order-3 lg:order-2">
+                                <label class="text-label-bold font-label-bold text-outline uppercase lg:text-[10px] lg:leading-tight block"><span class="lg:hidden">Estado de Venta</span><span class="hidden lg:inline">Estado</span></label>
+                                <select id="saleStatus" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 lg:text-xs lg:px-1.5 lg:py-1.5 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none" ${settings.type === 'presupuesto' ? 'disabled' : ''}>
                                     ${settings.type === 'presupuesto' ? '<option value="presupuesto" selected>PRESUPUESTO</option>' : `
                                     <option value="contado" ${saleStatus === 'contado' ? 'selected' : ''}>Contado</option>
                                     <option value="abono" ${saleStatus === 'abono' ? 'selected' : ''}>Abono</option>
@@ -793,9 +798,9 @@ export function renderSales(container, preSelectedClient = null) {
                                     `}
                                 </select>
                             </div>
-                            <div class="form-group">
-                                <label class="text-label-bold font-label-bold text-outline uppercase">Tipo de Venta</label>
-                                <select id="saleTarget" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none">
+                            <div class="form-group order-4 lg:order-4">
+                                <label class="text-label-bold font-label-bold text-outline uppercase lg:text-[10px] lg:leading-tight block"><span class="lg:hidden">Tipo de Venta</span><span class="hidden lg:inline">Tipo</span></label>
+                                <select id="saleTarget" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 lg:text-xs lg:px-1.5 lg:py-1.5 focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none" ${isMayorLocked ? 'disabled style="opacity: 0.65; cursor: not-allowed;"' : ''}>
                                     <option value="mayor" ${settings.target === 'mayor' ? 'selected' : ''}>Mayor</option>
                                     <option value="detal" ${settings.target === 'detal' ? 'selected' : ''}>Detal</option>
                                 </select>
@@ -803,38 +808,47 @@ export function renderSales(container, preSelectedClient = null) {
                         </div>
 
                         ${settings.type === 'pedido' ? `
-                        <div class="mb-md relative">
+                        <div class="mb-md relative lg:hidden">
                             <label class="text-label-bold font-label-bold text-outline uppercase">Fecha de Entrega</label>
-                            <input type="text" id="deliveryDateInput" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 font-bold focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none" value="${deliveryDate}">
+                            <input type="text" id="deliveryDateInputMobile" class="w-full bg-surface-container-high border border-outline-variant rounded-lg text-body-md mt-xs text-on-surface px-sm py-2 font-bold focus:ring-1 focus:ring-primary focus:border-primary transition-all outline-none" placeholder="dd/mm/aaaa" value="${deliveryDate ? formatDateToDDMMYYYY(deliveryDate) : ''}" readonly>
                         </div>` : ''}
                     </div>
 
                     <!-- BLOQUE CLIENTE (Visible en Desktop Paso 1 y Móvil Paso 4) -->
-                    <div class="p-md border-b border-outline-variant ${isClientBlockVisible}">
-                        <div class="mb-md relative">
-                            <label class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1 block">CLIENTE</label>
-                            <div class="flex items-center gap-2">
-                                <button id="btnBackFromStep4" class="lg:hidden btn btn-icon material-symbols-outlined text-white hover:bg-white/10 rounded-full w-10 h-10 flex-shrink-0 flex items-center justify-center bg-surface-container-highest border border-outline-variant">arrow_back</button>
-                                <div class="flex-1 flex items-center gap-sm p-sm bg-surface-container-high rounded-xl border border-outline-variant focus-within:border-[#8ab4f8] transition-colors group">
-                                    <span class="material-symbols-outlined text-outline group-focus-within:text-[#8ab4f8]">person_search</span>
-                                    <div class="flex-1 relative">
-                                        <input id="clientSearch" class="bg-transparent border-none focus:ring-0 text-body-md font-semibold text-white w-full p-0 outline-none" placeholder="Buscar cliente por nombre o CI..." type="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" value="${selectedClient ? selectedClient.fullName : ''}"/>
+                    <div class="p-md border-b border-outline-variant ${isClientBlockVisible} lg:border-b-0 lg:px-md lg:py-1">
+                        <div class="mb-md relative lg:mb-0 ${settings.type === 'pedido' ? 'lg:flex lg:items-stretch lg:gap-2' : ''}">
+                            ${settings.type === 'pedido' ? `
+                            <div class="hidden lg:flex lg:flex-col w-[125px] shrink-0">
+                                <label class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1 block">F. ENTREGA</label>
+                                <div class="bg-surface-container-high rounded-xl border border-outline-variant px-2.5 flex items-center flex-1 min-h-[42px] focus-within:border-[#8ab4f8] transition-colors">
+                                    <input type="text" id="deliveryDateInput" class="bg-transparent border-none focus:ring-0 text-xs font-bold text-white w-full p-0 outline-none cursor-pointer" placeholder="dd/mm/aaaa" value="${deliveryDate ? formatDateToDDMMYYYY(deliveryDate) : ''}" readonly>
+                                </div>
+                            </div>` : ''}
+                            <div class="flex-1 min-w-0 flex flex-col">
+                                <label class="text-[10px] font-bold text-outline uppercase tracking-wider mb-1 block">CLIENTE</label>
+                                <div class="flex items-center gap-2 lg:flex-1 lg:items-stretch">
+                                    <button id="btnBackFromStep4" class="lg:hidden btn btn-icon material-symbols-outlined text-white hover:bg-white/10 rounded-full w-10 h-10 flex-shrink-0 flex items-center justify-center bg-surface-container-highest border border-outline-variant">arrow_back</button>
+                                    <div class="flex-1 min-w-0 flex items-center gap-sm p-sm lg:px-2.5 lg:py-1.5 lg:min-h-[42px] bg-surface-container-high rounded-xl border border-outline-variant focus-within:border-[#8ab4f8] transition-colors group">
+                                        <span class="material-symbols-outlined text-outline group-focus-within:text-[#8ab4f8]">person_search</span>
+                                        <div class="flex-1 min-w-0 relative">
+                                            <input id="clientSearch" class="bg-transparent border-none focus:ring-0 text-body-md font-semibold text-white w-full p-0 outline-none" placeholder="Buscar cliente por nombre o CI..." type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" value="${selectedClient ? selectedClient.fullName : ''}"/>
+                                            ${selectedClient ? `
+                                            <div class="flex flex-col mt-1">
+                                                <p class="text-label-sm text-outline">${selectedClient.id}</p>
+                                                ${selectedClient.walletBalance > 0 ? `<p class="text-[10px] font-bold text-green-400">Billetera: $${fmt(selectedClient.walletBalance)} (Bs ${fmt(selectedClient.walletBalance * bcvRate)})</p>` : ''}
+                                            </div>` : ''}
+                                            <div id="clientResults" class="absolute top-full left-0 right-0 bg-surface-container-highest border border-outline-variant z-50 max-h-48 overflow-y-auto rounded-xl shadow-xl mt-1 hidden"></div>
+                                        </div>
                                         ${selectedClient ? `
-                                        <div class="flex flex-col mt-1">
-                                            <p class="text-label-sm text-outline">${selectedClient.id}</p>
-                                            ${selectedClient.walletBalance > 0 ? `<p class="text-[10px] font-bold text-green-400">Billetera: $${fmt(selectedClient.walletBalance)} (Bs ${fmt(selectedClient.walletBalance * bcvRate)})</p>` : ''}
-                                        </div>` : ''}
-                                        <div id="clientResults" class="absolute top-full left-0 right-0 bg-surface-container-highest border border-outline-variant z-50 max-h-48 overflow-y-auto rounded-xl shadow-xl mt-1 hidden"></div>
+                                        <button id="removeClientBtn" class="material-symbols-outlined text-error cursor-pointer hover:bg-error/10 rounded-full p-1 transition-colors" title="Remover cliente">close</button>
+                                        ` : ''}
                                     </div>
-                                    ${selectedClient ? `
-                                    <button id="removeClientBtn" class="material-symbols-outlined text-error cursor-pointer hover:bg-error/10 rounded-full p-1 transition-colors" title="Remover cliente">close</button>
+                                    ${!selectedClient ? `
+                                    <button id="createNewClientBtn" class="bg-surface-container-high border border-outline-variant text-white rounded-xl h-12 w-12 lg:h-10 lg:w-10 flex items-center justify-center shrink-0 hover:bg-white/5 transition-colors">
+                                        <span class="material-symbols-outlined text-[24px]">person_add</span>
+                                    </button>
                                     ` : ''}
                                 </div>
-                                ${!selectedClient ? `
-                                <button id="createNewClientBtn" class="bg-surface-container-high border border-outline-variant text-white rounded-xl h-12 w-12 flex items-center justify-center shrink-0 hover:bg-white/5 transition-colors">
-                                    <span class="material-symbols-outlined text-[24px]">person_add</span>
-                                </button>
-                                ` : ''}
                             </div>
                         </div>
                     </div>
@@ -850,9 +864,9 @@ export function renderSales(container, preSelectedClient = null) {
                             ${cart.length > 0 ? `<button id="cancelCartBtnMobile" class="btn btn-icon material-symbols-outlined text-primary hover:bg-primary/10 rounded-full w-10 h-10 flex items-center justify-center">delete_sweep</button>` : ''}
                         </div>
 
-                        <div class="p-md flex-1 overflow-y-auto">
+                        <div class="p-md flex-1 overflow-y-auto lg:pt-2 lg:px-md lg:pb-md">
                             <!-- Desktop Header -->
-                            <div class="hidden lg:flex justify-between items-center mb-sm">
+                            <div class="hidden lg:flex justify-between items-center mb-sm lg:mb-1.5">
                                 <label class="text-label-bold font-label-bold text-outline uppercase">Carrito</label>
                                 ${cart.length > 0 ? '<button id="cancelCartBtn" class="text-error text-label-sm font-bold uppercase hover:underline">Vaciar</button>' : ''}
                             </div>
@@ -868,32 +882,30 @@ export function renderSales(container, preSelectedClient = null) {
                                     const prod = products.find(p => p.id === item.id);
                                     const bsPrice = (item.total * bcvRate);
                                     return `
-                                    <div class="flex flex-col p-sm rounded-xl bg-[#1e293b] border border-outline-variant group">
-                                        <div class="flex justify-between items-start">
-                                            <div class="flex flex-col items-start pr-2">
-                                                <p class="text-body-lg font-semibold text-white leading-tight mb-2">${item.name}</p>
-                                                <div class="bg-green-900/30 text-green-400 px-2 py-1 rounded-full text-[12px] font-bold border border-green-800/50 inline-block">
-                                                    ${Number(Number(item.qty).toFixed(3))} ${item.sellUnit || 'ud'} x $ ${fmt(item.price)}
+                                    <div class="flex items-stretch overflow-hidden rounded-xl bg-[#1e293b] border border-outline-variant group">
+                                        <div class="flex-1 min-w-0 flex flex-col justify-center px-3 py-2">
+                                            <div class="flex justify-between items-center gap-2">
+                                                <div class="flex-1 min-w-0 flex flex-col items-start">
+                                                    <p class="text-body-md font-semibold text-white leading-tight mb-1 truncate w-full" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</p>
+                                                    <div class="bg-green-900/30 text-green-400 px-2 py-0.5 rounded-full text-[11px] font-bold border border-green-800/50 inline-block">
+                                                        ${Number(Number(item.qty).toFixed(3))} ${item.sellUnit || 'ud'} x $ ${fmt(item.price)}
+                                                    </div>
+                                                </div>
+                                                <div class="flex flex-col items-end justify-center whitespace-nowrap shrink-0 leading-tight">
+                                                    <p class="text-title-md font-bold text-white leading-tight">$ ${fmt(item.total)}</p>
+                                                    <p class="text-title-md font-bold text-white leading-tight mt-0.5">Bs. ${fmt(bsPrice)}</p>
                                                 </div>
                                             </div>
-                                            <div class="flex flex-col items-end whitespace-nowrap">
-                                                <p class="text-title-md font-bold text-white">$ ${fmt(item.total)}</p>
-                                                <p class="text-title-md font-bold text-outline mt-1">Bs. ${fmt(bsPrice)}</p>
-                                                <div class="flex justify-end gap-2 mt-2">
-                                                    <button class="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center text-outline hover:text-white transition-colors edit-qty" data-index="${index}">
-                                                        <span class="material-symbols-outlined" style="font-size: 16px;">edit</span>
-                                                    </button>
-                                                    <button class="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center text-outline hover:text-error transition-colors btn-remove" data-index="${index}">
-                                                        <span class="material-symbols-outlined" style="font-size: 16px;">delete</span>
-                                                    </button>
-                                                </div>
-                                            </div>
+                                            ${(item.extras && item.extras.length > 0) ? `
+                                                <p class="text-label-sm text-primary mt-1.5 font-bold border-t border-outline-variant/30 pt-1">
+                                                    + Extras: ${item.extras.map(e => `${e.name} ($${fmt(e.price)})`).join(', ')}
+                                                </p>
+                                            ` : ''}
                                         </div>
-                                        ${(item.extras && item.extras.length > 0) ? `
-                                            <p class="text-label-sm text-primary mt-2 font-bold border-t border-outline-variant/30 pt-2">
-                                                + Extras: ${item.extras.map(e => `${e.name} ($${fmt(e.price)})`).join(', ')}
-                                            </p>
-                                        ` : ''}
+                                        <div class="flex flex-col justify-center items-center gap-1 px-1.5 py-1.5 bg-[#0f172a]/70 border-l border-outline-variant shrink-0">
+                                            <button type="button" class="btn btn-outline edit-qty" data-index="${index}" title="Editar cantidad" aria-label="Editar cantidad" style="width: 28px; min-width: 28px; height: 28px; padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.8rem; line-height: 1;">✏️</button>
+                                            <button type="button" class="btn btn-outline btn-remove" data-index="${index}" title="Eliminar producto" aria-label="Eliminar producto" style="width: 28px; min-width: 28px; height: 28px; padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.8rem; line-height: 1; color: #ef4444; border-color: rgba(239, 68, 68, 0.4);">🗑️</button>
+                                        </div>
                                     </div>
                                     `;
                                 }).join('')}
@@ -1315,7 +1327,13 @@ export function renderSales(container, preSelectedClient = null) {
             render();
         }
 
-        container.querySelector('#btnNextStep1')?.addEventListener('click', () => goForwardStep(2));
+        container.querySelector('#btnNextStep1')?.addEventListener('click', () => {
+            if (settings.type === 'pedido' && !deliveryDate) {
+                showCustomAlert("Fecha de Entrega Requerida", "Debe seleccionar una fecha de entrega para continuar con el pedido.");
+                return;
+            }
+            goForwardStep(2);
+        });
         container.querySelector('#btnNextStep2')?.addEventListener('click', () => goForwardStep(3));
         container.querySelector('#btnNextStep3')?.addEventListener('click', () => goForwardStep(4));
         
@@ -1406,7 +1424,11 @@ export function renderSales(container, preSelectedClient = null) {
         container.querySelector('#recoverSaleBtn')?.addEventListener('click', showPausedSalesModal);
 
         container.querySelector('#saleType')?.addEventListener('change', (e) => { 
-            settings.type = e.target.value; 
+            const newType = e.target.value;
+            if (newType !== settings.type && !convertingBudgetId) {
+                deliveryDate = '';
+            }
+            settings.type = newType;
             if (settings.type !== 'venta' && selectedClient && selectedClient.id === 'GENERICO') {
                 selectedClient = null;
             } else if (settings.type === 'venta' && !selectedClient) {
@@ -1414,15 +1436,21 @@ export function renderSales(container, preSelectedClient = null) {
             }
             render(); 
         });
-        container.querySelector('#saleTarget')?.addEventListener('change', (e) => { settings.target = e.target.value; render(); });
-        if (typeof flatpickr !== 'undefined' && container.querySelector('#deliveryDateInput')) {
-            const parts = deliveryDate.split('-');
-            const defDate = new Date(parts[0], parts[1] - 1, parts[2]);
-            
-            flatpickr(container.querySelector('#deliveryDateInput'), {
+        container.querySelector('#saleTarget')?.addEventListener('change', (e) => {
+            if (settings.priceType === 'precioMayor') {
+                settings.target = 'mayor';
+            } else {
+                settings.target = e.target.value;
+            }
+            render();
+        });
+        const initDeliveryPicker = (inputEl) => {
+            if (typeof flatpickr === 'undefined' || !inputEl) return;
+            const opts = {
                 dateFormat: "d/m/Y",
-                defaultDate: defDate,
+                minDate: "today",
                 locale: "es",
+                allowInput: false,
                 onChange: function(selectedDates) {
                     if (selectedDates.length > 0) {
                         const d = selectedDates[0];
@@ -1430,13 +1458,29 @@ export function renderSales(container, preSelectedClient = null) {
                         const mm = String(d.getMonth() + 1).padStart(2, '0');
                         const dd = String(d.getDate()).padStart(2, '0');
                         deliveryDate = `${yy}-${mm}-${dd}`;
+                    } else {
+                        deliveryDate = '';
                     }
                 }
-            });
-        }
+            };
+            if (deliveryDate) {
+                const parts = deliveryDate.split('-');
+                if (parts.length === 3) {
+                    opts.defaultDate = new Date(parts[0], parts[1] - 1, parts[2]);
+                }
+            }
+            flatpickr(inputEl, opts);
+        };
+        initDeliveryPicker(container.querySelector('#deliveryDateInput'));
+        initDeliveryPicker(container.querySelector('#deliveryDateInputMobile'));
         
         container.querySelector('#priceType')?.addEventListener('change', (e) => {
             settings.priceType = e.target.value;
+            if (settings.priceType === 'precioMayor') {
+                settings.target = 'mayor';
+            } else if (settings.priceType === 'precioDetal') {
+                settings.target = 'detal';
+            }
             cart = cart.map(item => {
                 const prod = products.find(p => p.id === item.id);
                 const newPrice = getPrice(prod);
@@ -1473,7 +1517,7 @@ export function renderSales(container, preSelectedClient = null) {
 
         container.querySelector('#cancelCartBtn')?.addEventListener('click', () => {
             showConfirmModal("Cancelar Venta", "¿Está seguro que desea cancelar esta venta y vaciar el carrito?", () => {
-                cart = []; payments = []; selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null; clientDebt = 0; includeOldDebt = false;
+                cart = []; payments = []; selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null; clientDebt = 0; includeOldDebt = false; deliveryDate = ''; convertingBudgetId = null;
                 sessionStorage.removeItem('sales_temp_state');
                 render();
             }, "Sí, Cancelar", "No, Volver");
@@ -1575,10 +1619,11 @@ export function renderSales(container, preSelectedClient = null) {
         }
 
         container.querySelector('#removeClientBtn')?.addEventListener('click', () => {
-            selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null;
+            selectedClient = null;
             clientDebt = 0;
             includeOldDebt = false;
             render();
+            setTimeout(() => container.querySelector('#clientSearch')?.focus(), 0);
         });
 
         container.querySelector('#createNewClientBtn')?.addEventListener('click', () => {
@@ -1647,6 +1692,10 @@ export function renderSales(container, preSelectedClient = null) {
 
         // Payment and Finish actions
         const handleOpenPayment = () => {
+            if (settings.type === 'pedido' && !deliveryDate) {
+                showCustomAlert("Fecha de Entrega Requerida", "Debe seleccionar una fecha de entrega antes de cargar un pago al pedido.");
+                return;
+            }
             if (!selectedClient && settings.type !== 'presupuesto') {
                 showToast("Debe seleccionar un cliente primero", true);
                 return;
@@ -1657,6 +1706,10 @@ export function renderSales(container, preSelectedClient = null) {
         const handleFinishSale = () => {
             if (!cart || cart.length === 0) {
                 showCustomAlert("Error", "El carrito está vacío. No se puede procesar una venta sin productos.");
+                return;
+            }
+            if (settings.type === 'pedido' && !deliveryDate) {
+                showCustomAlert("Fecha de Entrega Requerida", "Debe seleccionar una fecha de entrega antes de finalizar el pedido.");
                 return;
             }
             if (!selectedClient) {
@@ -2616,6 +2669,7 @@ export function renderSales(container, preSelectedClient = null) {
             payments = [];
             selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null;
             includeOldDebt = false;
+            deliveryDate = '';
             currentPausedSaleId = null;
             render();
         } catch (err) {
@@ -2624,7 +2678,7 @@ export function renderSales(container, preSelectedClient = null) {
         } finally {
             if(pauseBtn) {
                 pauseBtn.disabled = false;
-                pauseBtn.innerHTML = '<span class="material-symbols-outlined text-outline" style="font-size: 18px;">pause</span>';
+                pauseBtn.innerHTML = getPauseIconSvg(22);
             }
         }
     }
@@ -2777,6 +2831,10 @@ export function renderSales(container, preSelectedClient = null) {
     async function processSale(remainingUSD) {
         if (!cart || cart.length === 0) {
             showCustomAlert("Error", "El carrito está vacío. No se puede procesar una venta sin productos.");
+            return;
+        }
+        if (settings.type === 'pedido' && !deliveryDate) {
+            showCustomAlert("Fecha de Entrega Requerida", "Debe seleccionar una fecha de entrega antes de procesar el pedido.");
             return;
         }
         if (!selectedClient) { showNotification("Debe seleccionar un cliente."); return; }
@@ -3152,6 +3210,7 @@ export function renderSales(container, preSelectedClient = null) {
                 cart = [];
                 payments = [];
                 selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null;
+                deliveryDate = '';
                 currentView = 'cart';
                 currentMobileStep = 1;
                 activeMobileTab = 'products';
@@ -3725,6 +3784,167 @@ export function renderSales(container, preSelectedClient = null) {
                     font-size: 0.85rem !important;
                     line-height: 1;
                 }
+                @media (max-width: 767px) {
+                    .orders-header-bar {
+                        padding: 0.6rem 0.85rem;
+                        gap: 0.55rem;
+                    }
+                    .orders-header-bar .flex-stack-mobile {
+                        flex-direction: row !important;
+                        align-items: center !important;
+                        justify-content: flex-start !important;
+                        width: 100%;
+                        gap: 0.75rem !important;
+                    }
+                    .orders-header-bar h2 {
+                        font-size: 1.25rem !important;
+                    }
+                    .orders-header-actions {
+                        flex: 0 0 100%;
+                        width: 100%;
+                    }
+                    .orders-search-input {
+                        max-width: none;
+                        min-width: 0;
+                    }
+                    #ordersListContainer {
+                        padding: 0.65rem 0.5rem !important;
+                    }
+                    .orders-client-group {
+                        max-width: 100%;
+                    }
+                    .orders-client-header {
+                        flex-direction: column;
+                        align-items: stretch;
+                        gap: 0.45rem;
+                        padding: 0.65rem 0.75rem;
+                    }
+                    .orders-client-title {
+                        white-space: normal;
+                        overflow: visible;
+                        text-overflow: clip;
+                        line-height: 1.25;
+                    }
+                    .orders-client-header-right {
+                        width: 100%;
+                        justify-content: flex-start;
+                        gap: 0.45rem;
+                    }
+                    .orders-client-header-right .orders-client-count {
+                        margin-left: auto;
+                    }
+                    .orders-table-wrap {
+                        overflow-x: hidden;
+                    }
+                    .orders-table,
+                    .orders-table thead,
+                    .orders-table tbody {
+                        display: block;
+                        width: 100%;
+                    }
+                    .orders-table thead tr {
+                        display: grid;
+                        grid-template-columns: 1.12fr 1.12fr 0.76fr;
+                        width: 100%;
+                        align-items: center;
+                    }
+                    .orders-table tbody tr {
+                        display: flex;
+                        flex-wrap: wrap;
+                        width: 100%;
+                        align-items: center;
+                        border-bottom: 1px solid var(--border);
+                    }
+                    .orders-table tbody tr:last-child {
+                        border-bottom: none;
+                    }
+                    .orders-table th:nth-child(3),
+                    .orders-table td:nth-child(3),
+                    .orders-table th:nth-child(4),
+                    .orders-table td:nth-child(4),
+                    .orders-table th:nth-child(6),
+                    .orders-table th:nth-child(7) {
+                        display: none;
+                    }
+                    .orders-table th {
+                        padding: 0.45rem 0.25rem;
+                        font-size: 0.64rem;
+                    }
+                    .orders-table td {
+                        border-bottom: none;
+                        padding: 0.5rem 0.25rem 0.4rem;
+                        font-size: 0.78rem;
+                        min-width: 0;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                    }
+                    .orders-table td:nth-child(1),
+                    .orders-table td:nth-child(2) {
+                        flex: 0 0 37.33%;
+                        width: 37.33%;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                    }
+                    .orders-table td:nth-child(5) {
+                        flex: 0 0 25.34%;
+                        width: 25.34%;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                    }
+                    .orders-table th:first-child,
+                    .orders-table td:first-child {
+                        padding-left: 0.4rem;
+                    }
+                    .orders-table th:nth-child(5),
+                    .orders-table td:nth-child(5) {
+                        padding-right: 0.4rem;
+                    }
+                    .orders-table td:nth-child(6) {
+                        flex: 0 0 33%;
+                        width: 33%;
+                        display: flex;
+                        align-items: center;
+                        justify-content: flex-end;
+                        padding: 0.4rem 0.2rem 0.55rem 0.35rem !important;
+                        border-top: 1px dashed var(--border);
+                        background: rgba(148, 163, 184, 0.04);
+                    }
+                    .orders-table td:nth-child(6) .order-status-select {
+                        font-size: 0.68rem !important;
+                        padding: 0.15rem 0.45rem !important;
+                        height: 28px;
+                        line-height: 1.2;
+                        max-width: 100%;
+                    }
+                    .orders-table td:nth-child(7) {
+                        flex: 0 0 67%;
+                        width: 67%;
+                        display: flex;
+                        align-items: center;
+                        justify-content: flex-start;
+                        padding: 0.4rem 0.35rem 0.55rem 0.2rem !important;
+                        border-top: 1px dashed var(--border);
+                        background: rgba(148, 163, 184, 0.04);
+                    }
+                    .orders-table td:nth-child(7) .order-actions-group {
+                        display: inline-flex;
+                        justify-content: flex-start;
+                        flex-wrap: nowrap;
+                        gap: 0.3rem;
+                    }
+                    .orders-table td:nth-child(7) .order-action-btn {
+                        width: 28px !important;
+                        height: 28px !important;
+                        min-width: 28px !important;
+                        font-size: 0.8rem !important;
+                    }
+                    .order-date-btn {
+                        font-size: 0.72rem;
+                        padding: 0.2rem 0.35rem;
+                    }
+                }
             </style>
             <div style="position: absolute; top: 0.75rem; bottom: 0.75rem; left: 0.75rem; right: 0.75rem; display: flex; flex-direction: column; gap: 8px; overflow: hidden;">
                 <div class="card orders-header-bar">
@@ -3983,7 +4203,7 @@ export function renderSales(container, preSelectedClient = null) {
                     convertingBudgetId = pedido.id;
                     cart = [...(pedido.items || [])];
                     settings = { ...pedido.settings, type: 'pedido' };
-                    deliveryDate = pedido.deliveryDate || getToday();
+                    deliveryDate = pedido.deliveryDate || '';
                     const cli = clients.find(c => c.id === pedido.clientId);
                     if (cli) selectedClient = cli;
 
@@ -4237,6 +4457,44 @@ export function renderSales(container, preSelectedClient = null) {
                 }
                 .prod-table tbody tr:last-child td {
                     border-bottom: none;
+                }
+                @media (max-width: 767px) {
+                    .prod-header-bar {
+                        padding: 0.6rem 0.85rem;
+                        gap: 0.55rem;
+                    }
+                    .prod-header-bar .flex-stack-mobile {
+                        flex-direction: row !important;
+                        align-items: center !important;
+                        justify-content: flex-start !important;
+                        width: 100%;
+                        gap: 0.75rem !important;
+                    }
+                    .prod-header-bar h2 {
+                        font-size: 1.25rem !important;
+                    }
+                    .prod-controls {
+                        width: 100%;
+                        flex-wrap: nowrap;
+                        align-items: flex-end;
+                        justify-content: space-between;
+                        gap: 0.45rem;
+                    }
+                    .prod-date-field {
+                        flex: 1 1 0;
+                        min-width: 0;
+                        flex-direction: column;
+                        align-items: flex-start;
+                        gap: 0.2rem;
+                    }
+                    .prod-date-label {
+                        font-size: 0.65rem;
+                    }
+                    .prod-date-input {
+                        width: 100%;
+                        padding: 0 0.4rem;
+                        font-size: 0.8rem;
+                    }
                 }
             </style>
             <div style="position: absolute; top: 0.75rem; bottom: 0.75rem; left: 0.75rem; right: 0.75rem; display: flex; flex-direction: column; gap: 8px; overflow: hidden;">
