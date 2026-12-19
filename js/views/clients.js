@@ -1,6 +1,6 @@
 import { auth, db } from '../services/firebase.js';
 import { toTitleCase, showNotification, showPromptModal, showConfirmModal } from '../utils.js';
-import { doc, setDoc, getDocs, getDoc, collection, query, orderBy, deleteDoc, where, updateDoc } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
+import { doc, setDoc, getDocs, getDoc, collection, query, orderBy, deleteDoc, where, updateDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
 
 export function renderClients(container, onFinish = null, initialName = '') {
     let clients = [];
@@ -30,11 +30,27 @@ export function renderClients(container, onFinish = null, initialName = '') {
         const gridContainer = container.querySelector('#clientsGrid');
         if (!gridContainer) return;
 
-        const filteredClients = clients.filter(c => 
-            (c.fullName || '').toLowerCase().includes(currentSearchQuery.toLowerCase()) || 
-            (c.phone || '').includes(currentSearchQuery) || 
-            (c.docNumber || '').includes(currentSearchQuery)
-        );
+        const normalizeSearch = (str) => (str || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        const term = normalizeSearch(currentSearchQuery.trim());
+        const termClean = term.replace(/[-.\s]/g, '');
+        const isNumeric = /^[a-z]?\d+$/.test(termClean);
+        const termDigits = term.replace(/\D/g, '');
+
+        const filteredClients = clients.filter(c => {
+            if (!term) return true;
+            if (isNumeric) {
+                const idClean = (c.id || '').toLowerCase().replace(/[-.\s]/g, '');
+                const idDigits = (c.id || '').replace(/\D/g, '');
+                const phoneClean = (c.phone || '').replace(/\D/g, '');
+
+                return idClean.startsWith(termClean) ||
+                       (termDigits && idDigits.startsWith(termDigits)) ||
+                       (termDigits.length > 2 && phoneClean.includes(termDigits));
+            }
+            return normalizeSearch(c.fullName).includes(term) ||
+                   (c.id || '').toLowerCase().includes(term) ||
+                   (c.phone || '').toLowerCase().includes(term);
+        });
 
         let html = '';
         if (filteredClients.length === 0) {
@@ -746,25 +762,56 @@ export function renderClients(container, onFinish = null, initialName = '') {
             <div style="display: flex; flex-direction: column; gap: 1.5rem; max-width: 500px; margin: 0 auto; width: 100%;">
                 <div class="card" style="padding: 1.5rem; border-top: 4px solid var(--primary); width: 100%;">
                     <div style="display: flex; flex-direction: column; align-items: center; text-align: center;">
-                        <div style="display: flex; align-items: center; justify-content: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.1rem;">
-                            <h3 style="font-size: 1.3rem; font-weight: 800; margin-bottom: 0; color: var(--primary);">${client.fullName}</h3>
-                            <button type="button" id="editClientNameBtn" title="Editar Nombre" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 50%; padding: 0.5rem; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background 0.2s; font-size: 1rem; width: 32px; height: 32px;">
+                        <div style="display: grid; grid-template-columns: 30px minmax(0, 1fr) 30px; align-items: center; gap: 0.35rem 0.6rem; width: 100%; margin-bottom: 1rem;">
+                            <span></span>
+                            <h3 style="font-size: 1.3rem; font-weight: 800; margin: 0; color: var(--primary); text-align: center; word-break: break-word;">${client.fullName}</h3>
+                            <button type="button" id="editClientNameBtn" class="btn btn-outline" title="Editar Nombre" aria-label="Editar Nombre" style="width: 30px; height: 30px; min-width: 30px; padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.85rem; line-height: 1;">
+                                ✏️
+                            </button>
+                            <span></span>
+                            <p style="font-family: monospace; font-size: 0.8rem; color: var(--primary); font-weight: 700; margin: 0; text-align: center;">ID: ${client.id}</p>
+                            <button type="button" id="editClientIdBtn" class="btn btn-outline" title="Editar Documento (Cédula o RIF)" aria-label="Editar Documento" style="width: 30px; height: 30px; min-width: 30px; padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.85rem; line-height: 1;">
                                 ✏️
                             </button>
                         </div>
-                        <p style="font-family: monospace; font-size: 0.8rem; color: var(--primary); font-weight: 700; margin-bottom: 1rem;">ID: ${client.id}</p>
                         
-                        <div style="display: flex; justify-content: center; gap: 0.75rem;">
-                            <a href="tel:${client.phone}" class="btn btn-outline" style="height: 38px; width: 38px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; border-color: var(--primary); color: var(--primary); background: transparent;" title="Llamar">📞</a>
+                        <div style="display: flex; justify-content: center; gap: 0.5rem;">
+                            <a href="tel:${client.phone}" class="btn btn-outline" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;" title="Llamar" aria-label="Llamar">
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="9.5" />
+                                    <path d="M9.6 7.8c.4-.2.9 0 1.1.4l.8 1.5c.2.4.1.8-.2 1.1l-.7.6a6.4 6.4 0 0 0 2.6 2.6l.6-.7c.3-.3.7-.4 1.1-.2l1.5.8c.4.2.6.7.4 1.1l-.4.9c-.3.6-1 .9-1.6.8-3.6-.5-6.6-3.5-7.1-7.1-.1-.6.2-1.3.8-1.6l1.1-.2z" />
+                                    <path d="M13.3 9.4a2.2 2.2 0 0 1 1.7 1.7" />
+                                    <path d="M13.8 7.3a4.3 4.3 0 0 1 3.3 3.3" />
+                                </svg>
+                            </a>
                             
-                            <a target="_blank" href="https://wa.me/${client.phone.replace('+','')}" class="btn btn-outline" style="height: 38px; width: 38px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; border-color: var(--primary); color: var(--primary); background: transparent;" title="WhatsApp">💬</a>
+                            <a target="_blank" href="https://wa.me/${client.phone.replace('+','')}" class="btn btn-outline" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;" title="WhatsApp" aria-label="WhatsApp">
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 3.5c-4.7 0-8.5 3.4-8.5 7.6 0 2.1 1 4 2.6 5.4.5.4.6 1 .4 1.6l-.8 2.2 2.9-1.2c1.1.3 2.2.5 3.4.5 4.7 0 8.5-3.4 8.5-7.8S16.7 3.5 12 3.5z" />
+                                    <path d="M8.5 9.8h7" />
+                                    <path d="M8.5 12.8h7" />
+                                </svg>
+                            </a>
                             
                             ${client.email ? `
-                                <a href="mailto:${client.email}" class="btn btn-outline" style="height: 38px; width: 38px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; border-color: var(--primary); color: var(--primary); background: transparent;" title="Correo">📧</a>
+                                <a href="mailto:${client.email}" class="btn btn-outline" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;" title="Correo" aria-label="Correo">
+                                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <rect x="3" y="5" width="18" height="14" rx="2" />
+                                        <path d="M3.5 6l8.5 6.5L20.5 6" />
+                                        <path d="M3.5 18l5.5-5" />
+                                        <path d="M20.5 18l-5.5-5" />
+                                    </svg>
+                                </a>
                             ` : ''}
                             
                             ${client.location ? `
-                                <a target="_blank" href="https://www.google.com/maps/search/?api=1&query=${client.location.lat},${client.location.lng}" class="btn btn-outline" style="height: 38px; width: 38px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; border-color: var(--primary); color: var(--primary); background: transparent;" title="Ubicación">📍</a>
+                                <a target="_blank" href="https://www.google.com/maps/search/?api=1&query=${client.location.lat},${client.location.lng}" class="btn btn-outline" style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;" title="Ubicación" aria-label="Ubicación">
+                                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M12 18.2s5.2-4.8 5.2-8.9a5.2 5.2 0 1 0-10.4 0c0 4.1 5.2 8.9 5.2 8.9z" />
+                                        <circle cx="12" cy="9.3" r="2.1" />
+                                        <ellipse cx="12" cy="20" rx="5.5" ry="1.6" />
+                                    </svg>
+                                </a>
                             ` : ''}
                         </div>
                     </div>
@@ -922,6 +969,11 @@ export function renderClients(container, onFinish = null, initialName = '') {
                 container.querySelector('#historyModal').style.display = 'none';
             }
         };
+
+        const editClientIdBtn = container.querySelector('#editClientIdBtn');
+        if (editClientIdBtn) {
+            editClientIdBtn.onclick = () => openEditClientIdModal(client);
+        }
 
         const editClientNameBtn = container.querySelector('#editClientNameBtn');
         if (editClientNameBtn) {
@@ -1137,6 +1189,219 @@ export function renderClients(container, onFinish = null, initialName = '') {
                 btn.textContent = 'Guardar Cambios';
             }
         });
+    }
+
+    async function migrateClientDocumentId(businessId, oldId, newId) {
+        const oldClientRef = doc(db, "businesses", businessId, "clients", oldId);
+        const newClientRef = doc(db, "businesses", businessId, "clients", newId);
+
+        const [oldSnap, newSnap] = await Promise.all([getDoc(oldClientRef), getDoc(newClientRef)]);
+        if (!oldSnap.exists()) {
+            throw new Error("CLIENT_NOT_FOUND");
+        }
+        if (newSnap.exists()) {
+            throw new Error("DUPLICATE_CLIENT");
+        }
+
+        const [salesSnap, paymentsSnap, walletLogsSnap, pausedSnap] = await Promise.all([
+            getDocs(query(collection(db, "businesses", businessId, "sales"), where("clientId", "==", oldId))),
+            getDocs(query(collection(db, "businesses", businessId, "payments"), where("clientId", "==", oldId))),
+            getDocs(query(collection(db, "businesses", businessId, "wallet_logs"), where("clientId", "==", oldId))),
+            getDocs(collection(db, "businesses", businessId, "paused_sales"))
+        ]);
+
+        const ops = [
+            {
+                type: 'set',
+                ref: newClientRef,
+                data: {
+                    ...oldSnap.data(),
+                    updatedAt: new Date().toISOString()
+                }
+            }
+        ];
+
+        salesSnap.docs.forEach(d => ops.push({ type: 'update', ref: d.ref, data: { clientId: newId } }));
+        paymentsSnap.docs.forEach(d => ops.push({ type: 'update', ref: d.ref, data: { clientId: newId } }));
+        walletLogsSnap.docs.forEach(d => ops.push({ type: 'update', ref: d.ref, data: { clientId: newId } }));
+        pausedSnap.docs.forEach(d => {
+            if (d.data()?.selectedClient?.id === oldId) {
+                ops.push({ type: 'update', ref: d.ref, data: { 'selectedClient.id': newId } });
+            }
+        });
+
+        ops.push({ type: 'delete', ref: oldClientRef });
+
+        for (let i = 0; i < ops.length; i += 450) {
+            const chunk = ops.slice(i, i + 450);
+            const batch = writeBatch(db);
+            for (const op of chunk) {
+                if (op.type === 'set') batch.set(op.ref, op.data);
+                else if (op.type === 'update') batch.update(op.ref, op.data);
+                else if (op.type === 'delete') batch.delete(op.ref);
+            }
+            await batch.commit();
+        }
+    }
+
+    function openEditClientIdModal(client) {
+        if (client.id === 'GENERICO') {
+            showNotification("El Cliente Genérico no se puede editar.");
+            return;
+        }
+
+        const match = (client.id || '').match(/^([VEGJ]-)(.+)$/i);
+        const initialPrefix = match ? match[1].toUpperCase() : 'V-';
+        const initialNumber = match ? match[2].replace(/\D/g, '') : (client.id || '').replace(/\D/g, '');
+        let pendingNewDocId = '';
+
+        const modal = document.createElement('div');
+        modal.style = 'position: fixed; inset: 0; background: rgba(0,0,0,0.8); backdrop-filter: blur(5px); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 1rem;';
+        modal.innerHTML = `
+            <div class="card" style="width: 100%; max-width: 400px; padding: 2rem; text-align: center; animation: modalIn 0.3s ease-out;">
+                <div style="font-size: 3rem; margin-bottom: 0.75rem;">🪪</div>
+                <h3 style="margin-bottom: 0.5rem; color: var(--text-main);">Editar Documento</h3>
+
+                <div id="editDocFormStep">
+                    <p style="color: var(--text-muted); margin-bottom: 1.5rem; font-size: 0.9rem;">Ingresa la nueva Cédula o RIF para <strong>${client.fullName}</strong>:</p>
+                    <div style="display: flex; gap: 0; margin-bottom: 1.75rem;">
+                        <select id="editDocType" class="form-control" style="width: 82px; border-radius: var(--radius-md) 0 0 var(--radius-md); border-right: none; height: 42px; text-align: center; font-weight: 700;">
+                            <option value="V-" ${initialPrefix === 'V-' ? 'selected' : ''}>V-</option>
+                            <option value="E-" ${initialPrefix === 'E-' ? 'selected' : ''}>E-</option>
+                            <option value="G-" ${initialPrefix === 'G-' ? 'selected' : ''}>G-</option>
+                            <option value="J-" ${initialPrefix === 'J-' ? 'selected' : ''}>J-</option>
+                        </select>
+                        <input type="text" id="editDocNumber" class="form-control" inputmode="numeric" value="${initialNumber}" placeholder="12345678" style="border-radius: 0 var(--radius-md) var(--radius-md) 0; height: 42px; font-family: monospace; font-weight: 700;">
+                    </div>
+                    <div style="display: flex; gap: 0.75rem;">
+                        <button type="button" id="cancelEditDocBtn" class="btn btn-outline" style="flex: 1;">Cancelar</button>
+                        <button type="button" id="nextEditDocBtn" class="btn btn-primary" style="flex: 1;">Continuar</button>
+                    </div>
+                </div>
+
+                <div id="editDocConfirmStep" style="display: none;">
+                    <p style="color: var(--text-muted); margin-bottom: 1rem; font-size: 0.95rem;">
+                        ¿Confirmas cambiar el documento de <strong style="color: var(--text-main);">${client.id}</strong> a <strong id="confirmNewDocId" style="color: var(--primary);"></strong>?
+                    </p>
+                    <p style="color: var(--text-muted); margin-bottom: 1.75rem; font-size: 0.8rem;">
+                        Se actualizarán automáticamente sus ventas, pedidos, pagos, billetera y ventas pausadas.
+                    </p>
+                    <div style="display: flex; gap: 0.75rem;">
+                        <button type="button" id="backConfirmDocBtn" class="btn btn-outline" style="flex: 1;">Volver</button>
+                        <button type="button" id="confirmEditDocBtn" class="btn btn-primary" style="flex: 1;">Confirmar</button>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        if (!document.getElementById('modal-animations')) {
+            const style = document.createElement('style');
+            style.id = 'modal-animations';
+            style.textContent = `
+                @keyframes modalIn {
+                    from { transform: scale(0.9); opacity: 0; }
+                    to { transform: scale(1); opacity: 1; }
+                }
+            `;
+            document.head.appendChild(style);
+        }
+
+        document.body.appendChild(modal);
+
+        const formStep = modal.querySelector('#editDocFormStep');
+        const confirmStep = modal.querySelector('#editDocConfirmStep');
+        const docTypeSel = modal.querySelector('#editDocType');
+        const docNumInp = modal.querySelector('#editDocNumber');
+        const nextBtn = modal.querySelector('#nextEditDocBtn');
+        const cancelBtn = modal.querySelector('#cancelEditDocBtn');
+        const backConfirmBtn = modal.querySelector('#backConfirmDocBtn');
+        const confirmBtn = modal.querySelector('#confirmEditDocBtn');
+        const confirmNewDocIdEl = modal.querySelector('#confirmNewDocId');
+
+        docNumInp.focus();
+        docNumInp.select();
+
+        cancelBtn.onclick = () => modal.remove();
+
+        const handleValidateStep = async () => {
+            const docNum = docNumInp.value.trim();
+            if (!/^\d+$/.test(docNum)) {
+                showNotification("El número de documento debe contener solo dígitos.");
+                docNumInp.focus();
+                return;
+            }
+
+            const newDocumentId = `${docTypeSel.value}${docNum}`;
+            if (newDocumentId === client.id) {
+                modal.remove();
+                return;
+            }
+
+            const businessId = localStorage.getItem('businessId');
+            nextBtn.disabled = true;
+            nextBtn.textContent = 'Verificando...';
+
+            try {
+                const existingSnap = await getDoc(doc(db, "businesses", businessId, "clients", newDocumentId));
+                if (existingSnap.exists()) {
+                    showNotification(`Ya existe un cliente registrado con el documento ${newDocumentId}.`);
+                    nextBtn.disabled = false;
+                    nextBtn.textContent = 'Continuar';
+                    docNumInp.focus();
+                    return;
+                }
+
+                pendingNewDocId = newDocumentId;
+                confirmNewDocIdEl.textContent = newDocumentId;
+                formStep.style.display = 'none';
+                confirmStep.style.display = 'block';
+            } catch (err) {
+                console.error("Error verificando documento:", err);
+                showNotification("Error al verificar disponibilidad del documento.");
+            } finally {
+                nextBtn.disabled = false;
+                nextBtn.textContent = 'Continuar';
+            }
+        };
+
+        nextBtn.onclick = handleValidateStep;
+        docNumInp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                handleValidateStep();
+            }
+        });
+
+        backConfirmBtn.onclick = () => {
+            confirmStep.style.display = 'none';
+            formStep.style.display = 'block';
+            docNumInp.focus();
+        };
+
+        confirmBtn.onclick = async () => {
+            const businessId = localStorage.getItem('businessId');
+            confirmBtn.disabled = true;
+            backConfirmBtn.disabled = true;
+            confirmBtn.textContent = 'Actualizando...';
+
+            try {
+                await migrateClientDocumentId(businessId, client.id, pendingNewDocId);
+                client.id = pendingNewDocId;
+                modal.remove();
+                showNotification("Documento actualizado correctamente", "success");
+                renderDetail(client);
+            } catch (err) {
+                console.error("Error actualizando documento del cliente:", err);
+                if (err?.message === 'DUPLICATE_CLIENT') {
+                    showNotification(`Ya existe un cliente registrado con el documento ${pendingNewDocId}.`);
+                } else {
+                    showNotification("Error al actualizar el documento. Revisa la consola.");
+                }
+                confirmBtn.disabled = false;
+                backConfirmBtn.disabled = false;
+                confirmBtn.textContent = 'Confirmar';
+            }
+        };
     }
 
     if (onFinish) {
