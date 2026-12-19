@@ -70,22 +70,26 @@ export function renderSales(container, preSelectedClient = null) {
     let settings = {
         type: 'venta',
         target: 'detal',
-        priceType: 'precioDetal'
+        priceType: 'precioDetal',
+        status: 'contado'
     };
 
     const resetSettings = () => {
         settings = {
             type: 'venta',
             target: 'detal',
-            priceType: 'precioDetal'
+            priceType: 'precioDetal',
+            status: 'contado'
         };
         // Update header dropdowns if they exist
         const typeSelect = container.querySelector('#saleType');
         const targetSelect = container.querySelector('#saleTarget');
         const priceSelect = container.querySelector('#priceType');
+        const statusSelect = container.querySelector('#saleStatus');
         if (typeSelect) typeSelect.value = 'venta';
         if (targetSelect) targetSelect.value = 'detal';
         if (priceSelect) priceSelect.value = 'precioDetal';
+        if (statusSelect) statusSelect.value = 'contado';
     };
     let convertingBudgetId = null;
     let historyFilter = 'todos'; // 'todos', 'ventas', 'presupuestos'
@@ -678,7 +682,7 @@ export function renderSales(container, preSelectedClient = null) {
         const isRestaPending = currentRemainingUSD > 0.009;
         const isFullyPaid = !isVueltoPending && !isRestaPending;
         const isGenericClient = selectedClient && selectedClient.id === 'GENERICO';
-        const rawSaleStatus = container.querySelector('#saleStatus')?.value || (payments.length === 0 ? 'contado' : 'abono');
+        const rawSaleStatus = settings.status || (payments.length === 0 ? 'contado' : 'abono');
         const saleStatus = (isGenericClient && settings.type !== 'presupuesto') ? 'contado' : rawSaleStatus;
         const isMayorLocked = settings.priceType === 'precioMayor';
         if (isMayorLocked && settings.target !== 'mayor') settings.target = 'mayor';
@@ -1490,6 +1494,7 @@ export function renderSales(container, preSelectedClient = null) {
         });
         container.querySelector('#saleStatus')?.addEventListener('change', (e) => {
             const newStatus = e.target.value;
+            settings.status = newStatus;
 
             if (newStatus === 'abono' || newStatus === 'credito') {
                 // Si elige crédito/abono, quitamos al cliente genérico para obligar a buscar uno real
@@ -1517,7 +1522,7 @@ export function renderSales(container, preSelectedClient = null) {
 
         container.querySelector('#cancelCartBtn')?.addEventListener('click', () => {
             showConfirmModal("Cancelar Venta", "¿Está seguro que desea cancelar esta venta y vaciar el carrito?", () => {
-                cart = []; payments = []; selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null; clientDebt = 0; includeOldDebt = false; deliveryDate = ''; convertingBudgetId = null;
+                cart = []; payments = []; selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null; clientDebt = 0; includeOldDebt = false; deliveryDate = ''; convertingBudgetId = null; settings.status = 'contado';
                 sessionStorage.removeItem('sales_temp_state');
                 render();
             }, "Sí, Cancelar", "No, Volver");
@@ -1591,7 +1596,9 @@ export function renderSales(container, preSelectedClient = null) {
                         const currentSearch = clientSearch.value;
                         renderClients(container, (newClient) => {
                             if (newClient) {
+                                if (!clients.some(c => c.id === newClient.id)) clients.push(newClient);
                                 selectedClient = newClient;
+                                clientDebt = 0;
                             }
                             render();
                         }, currentSearch);
@@ -1630,7 +1637,9 @@ export function renderSales(container, preSelectedClient = null) {
             const currentSearch = container.querySelector('#clientSearch')?.value || '';
             renderClients(container, (newClient) => {
                 if (newClient) {
+                    if (!clients.some(c => c.id === newClient.id)) clients.push(newClient);
                     selectedClient = newClient;
+                    clientDebt = 0;
                 }
                 render();
             }, currentSearch);
@@ -1717,7 +1726,7 @@ export function renderSales(container, preSelectedClient = null) {
                 return;
             }
             const statusSelect = container.querySelector('#saleStatus');
-            const status = statusSelect?.value || 'contado';
+            const status = settings.status || statusSelect?.value || 'contado';
             // Validación de seguridad
             if (selectedClient && selectedClient.id === 'GENERICO' && (status === 'credito' || status === 'abono')) {
                 showCustomAlert("Error", "El Cliente Genérico solo puede tener ventas de Contado. Seleccione un cliente real.");
@@ -2652,6 +2661,7 @@ export function renderSales(container, preSelectedClient = null) {
                 selectedClient,
                 payments,
                 settings,
+                deliveryDate,
                 includeOldDebt,
                 updatedAt: new Date()
             };
@@ -2670,6 +2680,7 @@ export function renderSales(container, preSelectedClient = null) {
             selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null;
             includeOldDebt = false;
             deliveryDate = '';
+            settings.status = 'contado';
             currentPausedSaleId = null;
             render();
         } catch (err) {
@@ -2750,7 +2761,8 @@ export function renderSales(container, preSelectedClient = null) {
                         cart = data.cart || [];
                         selectedClient = data.selectedClient || null;
                         payments = data.payments || [];
-                        settings = data.settings || settings;
+                        settings = { type: 'venta', target: 'detal', priceType: 'precioDetal', status: 'contado', ...(data.settings || {}) };
+                        deliveryDate = data.deliveryDate || '';
                         includeOldDebt = data.includeOldDebt || false;
                         currentPausedSaleId = id;
                         render();
@@ -2839,7 +2851,7 @@ export function renderSales(container, preSelectedClient = null) {
         }
         if (!selectedClient) { showNotification("Debe seleccionar un cliente."); return; }
         const statusSelect = container.querySelector('#saleStatus');
-        const status = statusSelect ? statusSelect.value : 'contado';
+        const status = settings.status || (statusSelect ? statusSelect.value : 'contado');
 
         const isPresupuesto = settings.type === 'presupuesto';
         const isPedido = settings.type === 'pedido';
@@ -2896,8 +2908,7 @@ export function renderSales(container, preSelectedClient = null) {
             try {
                 // Validaciones críticas previas al guardado en Firebase
                 if (selectedClient && selectedClient.id === 'GENERICO') {
-                    const currentStatusSelect = container.querySelector('#saleStatus');
-                    if (currentStatusSelect && (currentStatusSelect.value === 'credito' || currentStatusSelect.value === 'abono')) {
+                    if (status === 'credito' || status === 'abono') {
                         showCustomAlert("Error", "El Cliente Genérico solo puede tener ventas de Contado. No se puede guardar a Crédito.");
                         finishBtn.disabled = false;
                         finishBtn.textContent = isPresupuesto ? 'PRESUPUESTO' : 'FINALIZAR';
@@ -3211,6 +3222,7 @@ export function renderSales(container, preSelectedClient = null) {
                 payments = [];
                 selectedClient = settings.type === 'venta' ? CLIENTE_GENERICO : null;
                 deliveryDate = '';
+                settings.status = 'contado';
                 currentView = 'cart';
                 currentMobileStep = 1;
                 activeMobileTab = 'products';
@@ -4202,7 +4214,7 @@ export function renderSales(container, preSelectedClient = null) {
                     if (!pedido) return;
                     convertingBudgetId = pedido.id;
                     cart = [...(pedido.items || [])];
-                    settings = { ...pedido.settings, type: 'pedido' };
+                    settings = { status: 'contado', ...pedido.settings, type: 'pedido' };
                     deliveryDate = pedido.deliveryDate || '';
                     const cli = clients.find(c => c.id === pedido.clientId);
                     if (cli) selectedClient = cli;
@@ -4284,7 +4296,7 @@ export function renderSales(container, preSelectedClient = null) {
                     if (!pedido) return;
                     convertingBudgetId = pedido.id;
                     cart = [...(pedido.items || [])];
-                    settings = { ...pedido.settings, type: 'venta' };
+                    settings = { status: 'contado', ...pedido.settings, type: 'venta' };
                     const cli = clients.find(c => c.id === pedido.clientId);
                     if (cli) selectedClient = cli;
 
