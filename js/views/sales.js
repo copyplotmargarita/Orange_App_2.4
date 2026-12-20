@@ -1,9 +1,107 @@
 import { auth, db } from '../services/firebase.js';
-import { toTitleCase, showNotification, formatDateToDDMMYYYY } from '../utils.js';
+import { toTitleCase, showNotification, formatDateToDDMMYYYY, showConfirmModal } from '../utils.js';
 import { doc, setDoc, getDocs, getDoc, updateDoc, collection, query, orderBy, where, addDoc, serverTimestamp, runTransaction, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.10.0/firebase-firestore.js";
 import { renderClients } from './clients.js';
 import { showPaymentModal as showReceivablePaymentModal, showMassPaymentModal as showReceivableMassPaymentModal, showCustomAlert } from './receivables.js';
 import { updateWalletBalance } from '../services/wallet.js';
+
+function shouldUseTodayBcvRate(sale) {
+    if (!sale) return false;
+    const docType = sale.settings?.type || (sale.status === 'presupuesto' ? 'presupuesto' : (sale.status === 'pedido' ? 'pedido' : 'venta'));
+    const isBudget = docType === 'presupuesto';
+    const isOrder = docType === 'pedido' || sale.isOrder === true;
+    const isOpenReceivable = (sale.status === 'credito' || sale.status === 'abono') && parseFloat(sale.remainingUSD || 0) > 0.01;
+    return (isOrder && sale.orderStatus !== 'Facturado') || isBudget || isOpenReceivable;
+}
+
+async function resolveDocumentBcvDisplay(sale) {
+    const totalUSD = parseFloat(sale?.totalUSD || 0);
+    const discountUSD = parseFloat(sale?.discountProntoPagoUSD || 0);
+    const netUSD = Math.max(0, totalUSD - discountUSD);
+
+    if (!shouldUseTodayBcvRate(sale)) {
+        const historicalRate = parseFloat(sale?.bcvRate)
+            || (totalUSD > 0 ? (parseFloat(sale?.totalBs || 0) / totalUSD) : 0)
+            || parseFloat(localStorage.getItem('bcvRate'))
+            || 1;
+        return {
+            rate: historicalRate,
+            totalBs: parseFloat(sale?.totalBs || 0),
+            netTotalBs: netUSD * historicalRate,
+            missingTodayRate: false,
+            todayStr: ''
+        };
+    }
+
+    const todayStr = new Date().toLocaleDateString('sv-SE');
+    let found = false;
+    let resolvedRate = 0;
+
+    try {
+        const snap = await getDoc(doc(db, "global_bcv_history", todayStr));
+        if (snap.exists()) {
+            const parsedRate = parseFloat(snap.data()?.rate);
+            if (!isNaN(parsedRate) && parsedRate > 0) {
+                found = true;
+                resolvedRate = parsedRate;
+                localStorage.setItem('bcvRate', String(parsedRate));
+                localStorage.setItem('bcvDate', todayStr);
+            }
+        }
+    } catch (err) {
+        console.warn("Error leyendo global_bcv_history:", err);
+    }
+
+    if (!found) {
+        resolvedRate = parseFloat(localStorage.getItem('bcvRate'))
+            || parseFloat(sale?.bcvRate)
+            || (totalUSD > 0 ? (parseFloat(sale?.totalBs || 0) / totalUSD) : 0)
+            || 1;
+    }
+
+    return {
+        rate: resolvedRate,
+        totalBs: totalUSD * resolvedRate,
+        netTotalBs: netUSD * resolvedRate,
+        missingTodayRate: !found,
+        todayStr
+    };
+}
+
+function showMissingTodayBcvModal(todayStr, fallbackRate, onOpenUpdate = null) {
+    const existing = document.getElementById('missingTodayBcvModal');
+    if (existing) existing.remove();
+
+    const rateText = fallbackRate > 0
+        ? ` Se mostrará usando la última tasa guardada (Bs. ${fallbackRate.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`
+        : '';
+
+    const modal = document.createElement('div');
+    modal.id = 'missingTodayBcvModal';
+    modal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.78); backdrop-filter: blur(5px); z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 1rem;';
+    modal.innerHTML = `
+        <div class="card" style="width: 100%; max-width: 420px; padding: 1.75rem; text-align: center; border-top: 4px solid #f59e0b; animation: modalIn 0.25s ease-out;">
+            <div style="font-size: 2.75rem; margin-bottom: 0.75rem; line-height: 1;">⚠️</div>
+            <h3 style="margin: 0 0 0.5rem 0; font-weight: 800; color: var(--text-main);">Tasa BCV de hoy sin registrar</h3>
+            <p style="color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; margin: 0 0 1.5rem 0;">
+                No existe un registro de tasa BCV para hoy (${formatDateToDDMMYYYY(todayStr)}) en <b>Registros de Tasa BCV</b>.${rateText} Por favor actualiza la tasa del día.
+            </p>
+            <div style="display: flex; gap: 0.75rem;">
+                <button type="button" id="continueFallbackBcvBtn" class="btn btn-outline" style="flex: 1;">Continuar</button>
+                <button type="button" id="goUpdateTodayBcvBtn" class="btn btn-primary" style="flex: 1;">Actualizar Tasa</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.querySelector('#continueFallbackBcvBtn').onclick = () => modal.remove();
+    modal.querySelector('#goUpdateTodayBcvBtn').onclick = () => {
+        modal.remove();
+        if (onOpenUpdate) onOpenUpdate();
+        const editBtn = document.getElementById('editBcvBtn');
+        if (editBtn) editBtn.click();
+    };
+}
 
 export function renderSales(container, preSelectedClient = null) {
     // State
@@ -112,6 +210,8 @@ export function renderSales(container, preSelectedClient = null) {
     let allPedidos = [];
     let hasPausedSales = false;
     let ordersSearchTerm = '';
+    let toDeliverSearchTerm = '';
+    let selectedOrderClientKey = null;
     const getPauseIconSvg = (size = 22) => `
         <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9.5" />
@@ -161,6 +261,16 @@ export function renderSales(container, preSelectedClient = null) {
             <circle cx="9.7" cy="17" r="0.8" fill="currentColor" />
             <circle cx="14.3" cy="17" r="0.8" fill="currentColor" />
             <circle cx="18.8" cy="17" r="0.8" fill="currentColor" />
+        </svg>
+    `;
+
+    const getToDeliverIconSvg = (size = 22) => `
+        <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M1.5 4.5h12.5v10.5H1.5z" />
+            <path d="M14 8.5h4.2l3.8 3.2V15H14z" />
+            <circle cx="5.5" cy="17.8" r="2.1" />
+            <circle cx="17.8" cy="17.8" r="2.1" />
+            <path d="M5 9.8l2 2 4-4" />
         </svg>
     `;
 
@@ -299,19 +409,19 @@ export function renderSales(container, preSelectedClient = null) {
         }
     }
 
-    // Cargar todos los pedidos con estado "Por Entregar" sin importar fecha ni usuario
+    // Cargar todos los pedidos activos (Por Entregar y Entregado, sin facturar) sin importar fecha ni usuario
     async function loadPedidos() {
         const currentBusinessId = localStorage.getItem('businessId');
         if (!currentBusinessId) return [];
         try {
             const qPed = query(
                 collection(db, "businesses", currentBusinessId, "sales"),
-                where("orderStatus", "==", "Por Entregar")
+                where("orderStatus", "in", ["Por Entregar", "Entregado"])
             );
             const snap = await getDocs(qPed);
             allPedidos = snap.docs
                 .map(d => ({ id: d.id, ...d.data() }))
-                .filter(p => p.orderStatus === 'Por Entregar');
+                .filter(p => p.orderStatus === 'Por Entregar' || p.orderStatus === 'Entregado');
             return allPedidos;
         } catch (e) {
             console.warn("Fallback al cargar pedidos:", e);
@@ -323,7 +433,7 @@ export function renderSales(container, preSelectedClient = null) {
                 const snap = await getDocs(qFallback);
                 allPedidos = snap.docs
                     .map(d => ({ id: d.id, ...d.data() }))
-                    .filter(p => p.orderStatus === 'Por Entregar' || (!p.orderStatus && p.status === 'pedido'));
+                    .filter(p => p.orderStatus === 'Por Entregar' || p.orderStatus === 'Entregado' || (!p.orderStatus && p.status === 'pedido'));
                 return allPedidos;
             } catch (err) {
                 console.error("Error cargando pedidos:", err);
@@ -481,6 +591,10 @@ export function renderSales(container, preSelectedClient = null) {
             renderHistoryView();
         } else if (currentView === 'orders') {
             renderOrdersView();
+        } else if (currentView === 'order_client_detail') {
+            renderOrderClientDetailView();
+        } else if (currentView === 'to_deliver') {
+            renderToDeliverView();
         } else if (currentView === 'production') {
             renderProductionView();
         } else {
@@ -3544,62 +3658,289 @@ export function renderSales(container, preSelectedClient = null) {
         loadHistorySummary(container.querySelector('#historySummary'));
     }
 
-    function renderOrdersView() {
-        const getCreatedTimestamp = (p) => {
-            if (p.createdAt?.seconds) return p.createdAt.seconds;
-            if (p.createdAt?.toDate) return Math.floor(p.createdAt.toDate().getTime() / 1000);
-            if (p.createdAt instanceof Date) return Math.floor(p.createdAt.getTime() / 1000);
-            return 0;
+    const getOrderCreatedTimestamp = (p) => {
+        if (p.createdAt?.seconds) return p.createdAt.seconds;
+        if (p.createdAt?.toDate) return Math.floor(p.createdAt.toDate().getTime() / 1000);
+        if (p.createdAt instanceof Date) return Math.floor(p.createdAt.getTime() / 1000);
+        return 0;
+    };
+
+    // Agrupar pedidos activos (Por Entregar / Entregado, sin facturar) por cliente y ordenar A-Z / Fecha Entrega descendente
+    function buildOrderClientGroups(applySearchFilter = true) {
+        const term = applySearchFilter ? normalizeText(ordersSearchTerm) : '';
+        const pendingPedidos = allPedidos.filter(p =>
+            p.orderStatus === 'Por Entregar' || p.orderStatus === 'Entregado' || (!p.orderStatus && p.status === 'pedido')
+        );
+
+        const filtered = term
+            ? pendingPedidos.filter(p =>
+                normalizeText(p.clientName).includes(term) ||
+                normalizeText(p.correlative || p.id.slice(-6)).includes(term)
+            )
+            : pendingPedidos;
+
+        const groupsMap = new Map();
+        filtered.forEach(pedido => {
+            const displayClient = (pedido.clientName || 'Sin Cliente').trim();
+            const groupKey = pedido.clientId
+                ? `id:${pedido.clientId}`
+                : `name:${normalizeText(displayClient)}`;
+
+            if (!groupsMap.has(groupKey)) {
+                groupsMap.set(groupKey, {
+                    groupKey,
+                    clientId: pedido.clientId || null,
+                    clientName: displayClient,
+                    pedidos: []
+                });
+            }
+            groupsMap.get(groupKey).pedidos.push(pedido);
+        });
+
+        const groups = Array.from(groupsMap.values());
+        // Ordenar clientes alfabéticamente de A a la Z ignorando mayúsculas y acentos
+        groups.sort((a, b) => a.clientName.localeCompare(b.clientName, 'es', { sensitivity: 'base' }));
+
+        // Ordenar pedidos de cada cliente por fecha de entrega desde la más reciente hasta la más antigua
+        groups.forEach(group => {
+            group.pedidos.sort((a, b) => {
+                const dateA = String(a.deliveryDate || '');
+                const dateB = String(b.deliveryDate || '');
+                if (dateA !== dateB) return dateB.localeCompare(dateA);
+                return getOrderCreatedTimestamp(b) - getOrderCreatedTimestamp(a);
+            });
+        });
+
+        return groups;
+    }
+
+    function bindOrderActionEvents(rootEl, groups, onAfterMutation) {
+        const findPedidoById = (id) => allPedidos.find(p => p.id === id);
+
+        // Clic en Fecha de Entrega -> Modal resumen de pedido
+        rootEl.querySelectorAll('.order-date-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const pedido = findPedidoById(btn.dataset.id);
+                if (pedido) showSaleDetail(pedido);
+            });
+        });
+
+        const applyOrderStatusChange = async (pedido, newStatus) => {
+            try {
+                const pedidoRef = doc(db, "businesses", businessId, "sales", pedido.id);
+                await updateDoc(pedidoRef, { orderStatus: newStatus });
+                showNotification("✅ Estado actualizado.", "success");
+                if (onAfterMutation) await onAfterMutation();
+            } catch (err) {
+                console.error("Error actualizando estado:", err);
+                showNotification("Error al actualizar el estado del pedido.");
+            }
         };
 
-        // Agrupar pedidos "Por Entregar" por cliente y ordenar A-Z / Fecha Entrega descendente
-        const buildClientGroups = () => {
-            const term = normalizeText(ordersSearchTerm);
-            const pendingPedidos = allPedidos.filter(p =>
-                p.orderStatus === 'Por Entregar' || (!p.orderStatus && p.status === 'pedido')
-            );
+        // Cambio de estado del pedido
+        rootEl.querySelectorAll('.order-status-select').forEach(sel => {
+            sel.addEventListener('change', async (e) => {
+                const newStatus = e.target.value;
+                const pedido = findPedidoById(sel.dataset.id);
+                if (!pedido) return;
 
-            const filtered = term
-                ? pendingPedidos.filter(p =>
-                    normalizeText(p.clientName).includes(term) ||
-                    normalizeText(p.correlative || p.id.slice(-6)).includes(term)
-                )
-                : pendingPedidos;
-
-            const groupsMap = new Map();
-            filtered.forEach(pedido => {
-                const displayClient = (pedido.clientName || 'Sin Cliente').trim();
-                const groupKey = pedido.clientId
-                    ? `id:${pedido.clientId}`
-                    : `name:${normalizeText(displayClient)}`;
-
-                if (!groupsMap.has(groupKey)) {
-                    groupsMap.set(groupKey, {
-                        groupKey,
-                        clientId: pedido.clientId || null,
-                        clientName: displayClient,
-                        pedidos: []
-                    });
+                const previousStatus = pedido.orderStatus || 'Por Entregar';
+                if (previousStatus === 'Entregado' && newStatus === 'Por Entregar') {
+                    sel.value = previousStatus;
+                    showConfirmModal(
+                        "Revertir Estado",
+                        "¿Está seguro que quiere revertir el estado a <b>Por Entregar</b>?",
+                        () => applyOrderStatusChange(pedido, newStatus),
+                        "Confirmar",
+                        "Cancelar",
+                        "⚠️"
+                    );
+                    return;
                 }
-                groupsMap.get(groupKey).pedidos.push(pedido);
+
+                await applyOrderStatusChange(pedido, newStatus);
             });
+        });
 
-            const groups = Array.from(groupsMap.values());
-            // Ordenar clientes alfabéticamente de A a la Z ignorando mayúsculas y acentos
-            groups.sort((a, b) => a.clientName.localeCompare(b.clientName, 'es', { sensitivity: 'base' }));
+        // Botón Ver Detalle
+        rootEl.querySelectorAll('.view-order-detail').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const pedido = findPedidoById(btn.dataset.id);
+                if (pedido) showSaleDetail(pedido);
+            });
+        });
 
-            // Ordenar pedidos de cada cliente por fecha de entrega desde la más reciente hasta la más antigua
-            groups.forEach(group => {
-                group.pedidos.sort((a, b) => {
-                    const dateA = String(a.deliveryDate || '');
-                    const dateB = String(b.deliveryDate || '');
-                    if (dateA !== dateB) return dateB.localeCompare(dateA);
-                    return getCreatedTimestamp(b) - getCreatedTimestamp(a);
+        // Botón Imprimir
+        rootEl.querySelectorAll('.print-order').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const pedido = findPedidoById(btn.dataset.id);
+                if (!pedido) return;
+                const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                const paySnap = await getDocs(q);
+                const salePayments = paySnap.docs.map(d => d.data());
+                await generateDocumentView(pedido, salePayments);
+            });
+        });
+
+        // Botón Eliminar
+        rootEl.querySelectorAll('.delete-order').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const pedido = findPedidoById(btn.dataset.id);
+                if (!pedido) return;
+
+                const confirmModal = document.createElement('div');
+                confirmModal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 1rem;';
+
+                confirmModal.innerHTML = `
+                    <div class="card" style="width: 100%; max-width: 400px; padding: 2rem; text-align: center; position: relative;">
+                        <div style="font-size: 3.5rem; margin-bottom: 1rem; line-height: 1;">🗑️</div>
+                        <h3 style="margin-bottom: 0.5rem; font-weight: 700; font-size: 1.25rem;">Eliminar Pedido</h3>
+                        <p style="margin-bottom: 1.5rem; color: var(--text-muted); font-size: 0.9rem; line-height: 1.5;">¿Estás seguro de que deseas eliminar este pedido? Esta acción borrará el pedido y sus pagos asociados, y <b>no se puede deshacer</b>.</p>
+                        <div style="display: flex; gap: 1rem; justify-content: center; margin-top: 1.5rem;">
+                            <button class="btn btn-outline" id="cancelConfirmBtn" style="flex: 1; padding: 0.75rem;">Cancelar</button>
+                            <button class="btn btn-primary" id="acceptConfirmBtn" style="flex: 1; padding: 0.75rem; background: #ef4444; border-color: #ef4444; color: white;">Sí, Eliminar</button>
+                        </div>
+                    </div>
+                `;
+                document.body.appendChild(confirmModal);
+
+                confirmModal.querySelector('#cancelConfirmBtn').addEventListener('click', () => {
+                    document.body.removeChild(confirmModal);
+                });
+
+                confirmModal.querySelector('#acceptConfirmBtn').addEventListener('click', async () => {
+                    document.body.removeChild(confirmModal);
+                    btn.innerHTML = '⏳';
+                    btn.disabled = true;
+                    try {
+                        const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                        const paySnap = await getDocs(q);
+                        const deletePromises = paySnap.docs.map(payDoc => deleteDoc(doc(db, "businesses", businessId, "payments", payDoc.id)));
+                        await Promise.all(deletePromises);
+                        await deleteDoc(doc(db, "businesses", businessId, "sales", pedido.id));
+                        showNotification("✅ Pedido eliminado", "success");
+                        if (onAfterMutation) await onAfterMutation();
+                    } catch (err) {
+                        console.error("Error al eliminar:", err);
+                        showNotification("Error al eliminar pedido");
+                        btn.innerHTML = '🗑️';
+                        btn.disabled = false;
+                    }
                 });
             });
+        });
 
-            return groups;
-        };
+        // Botón Editar
+        rootEl.querySelectorAll('.edit-order').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const pedido = findPedidoById(btn.dataset.id);
+                if (!pedido) return;
+                convertingBudgetId = pedido.id;
+                cart = [...(pedido.items || [])];
+                settings = { status: 'contado', ...pedido.settings, type: 'pedido' };
+                deliveryDate = pedido.deliveryDate || '';
+                const cli = clients.find(c => c.id === pedido.clientId);
+                if (cli) selectedClient = cli;
+
+                const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                const paySnap = await getDocs(q);
+                payments = paySnap.docs.map(d => {
+                    const data = d.data();
+                    return {
+                        ...data,
+                        rate: data.rate || data.bcvRate || bcvRate || 1,
+                        ref: data.ref || data.reference || '',
+                        isOld: true,
+                        id: d.id
+                    };
+                });
+
+                currentView = 'cart';
+                render();
+            });
+        });
+
+        // Botón Agregar Pago
+        rootEl.querySelectorAll('.add-order-payment').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const pedido = findPedidoById(btn.dataset.id);
+                if (!pedido) return;
+                const total = parseFloat(pedido.totalUSD || 0);
+                const paid = parseFloat(pedido.paidUSD || 0);
+                const rem = (pedido.remainingUSD !== undefined && pedido.remainingUSD !== null)
+                    ? parseFloat(pedido.remainingUSD)
+                    : Math.max(0, total - paid);
+                if (rem <= 0.01) return;
+
+                showReceivablePaymentModal({ ...pedido, remainingUSD: rem }, async () => {
+                    if (onAfterMutation) await onAfterMutation();
+                });
+            });
+        });
+
+        // Botón Pago Global (solo clientes con 2 o más pedidos)
+        rootEl.querySelectorAll('.global-order-pay').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const group = groups.find(g => g.groupKey === btn.dataset.groupKey);
+                if (!group) return;
+
+                const pendingPedidos = group.pedidos
+                    .map(p => {
+                        const total = parseFloat(p.totalUSD || 0);
+                        const paid = parseFloat(p.paidUSD || 0);
+                        const rem = (p.remainingUSD !== undefined && p.remainingUSD !== null)
+                            ? parseFloat(p.remainingUSD)
+                            : Math.max(0, total - paid);
+                        return { ...p, remainingUSD: Math.max(0, rem) };
+                    })
+                    .filter(p => p.remainingUSD > 0.01);
+
+                const totalDebt = pendingPedidos.reduce((acc, p) => acc + p.remainingUSD, 0);
+                if (totalDebt <= 0.01 || pendingPedidos.length === 0) return;
+
+                showReceivableMassPaymentModal({
+                    clientId: group.clientId || '',
+                    clientName: group.clientName,
+                    totalDebt,
+                    sortByDeliveryDateAsc: true,
+                    sales: pendingPedidos
+                }, async () => {
+                    if (onAfterMutation) await onAfterMutation();
+                });
+            });
+        });
+
+        // Botón Facturar
+        rootEl.querySelectorAll('.bill-order').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const pedido = findPedidoById(btn.dataset.id);
+                if (!pedido) return;
+                convertingBudgetId = pedido.id;
+                cart = [...(pedido.items || [])];
+                settings = { status: 'contado', ...pedido.settings, type: 'venta' };
+                const cli = clients.find(c => c.id === pedido.clientId);
+                if (cli) selectedClient = cli;
+
+                const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
+                const paySnap = await getDocs(q);
+                payments = paySnap.docs.map(d => {
+                    const data = d.data();
+                    return {
+                        ...data,
+                        rate: data.rate || data.bcvRate || bcvRate || 1,
+                        ref: data.ref || data.reference || '',
+                        isOld: true,
+                        id: d.id
+                    };
+                });
+
+                currentView = 'cart';
+                render();
+            });
+        });
+    }
+
+    function renderOrdersView() {
 
         container.innerHTML = `
             <style>
@@ -3670,10 +4011,35 @@ export function renderSales(container, preSelectedClient = null) {
                     margin: 0;
                     font-size: 0.95rem;
                     font-weight: 800;
-                    color: var(--primary);
+                    color: var(--text-main);
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
+                }
+                .orders-client-link {
+                    background: transparent;
+                    border: none;
+                    padding: 0.15rem 0.35rem;
+                    margin-left: -0.35rem;
+                    border-radius: 6px;
+                    cursor: pointer;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    font-family: inherit;
+                    text-align: left;
+                    max-width: 100%;
+                    transition: background-color 0.15s;
+                }
+                .orders-client-link:hover {
+                    background: rgba(37, 99, 235, 0.12);
+                    text-decoration: underline;
+                }
+                .orders-client-link-arrow {
+                    font-size: 1rem;
+                    opacity: 0.75;
+                    flex-shrink: 0;
+                    line-height: 1;
                 }
                 .orders-client-count {
                     font-size: 0.72rem;
@@ -3975,6 +4341,15 @@ export function renderSales(container, preSelectedClient = null) {
                         >
                             ${getProductionIconSvg(22)}
                         </button>
+                        <button
+                            id="openToDeliverBtn"
+                            class="btn btn-outline flex-shrink-0"
+                            title="Por Entregar"
+                            aria-label="Por Entregar"
+                            style="width: 38px; height: 38px; min-width: 38px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;"
+                        >
+                            ${getToDeliverIconSvg(22)}
+                        </button>
                         <input
                             type="search"
                             id="orderSearchInput"
@@ -4004,7 +4379,7 @@ export function renderSales(container, preSelectedClient = null) {
             const listEl = container.querySelector('#ordersListContainer');
             if (!listEl) return;
 
-            const groups = buildClientGroups();
+            const groups = buildOrderClientGroups(true);
             const todayStr = getToday();
 
             if (groups.length === 0) {
@@ -4030,7 +4405,10 @@ export function renderSales(container, preSelectedClient = null) {
                 return `
                 <div class="orders-client-group">
                     <div class="orders-client-header">
-                        <h3 class="orders-client-title">👤 ${escapeHtml(group.clientName)}</h3>
+                        <button type="button" class="orders-client-title orders-client-link" data-group-key="${escapeHtml(group.groupKey)}" title="Ver detalle de pedidos de ${escapeHtml(group.clientName)}">
+                            <span>${escapeHtml(group.clientName)}</span>
+                            <span class="orders-client-link-arrow" aria-hidden="true">›</span>
+                        </button>
                         <div class="orders-client-header-right">
                             <span class="orders-client-remaining" style="color: ${remColor};">Restante: $${fmt(totalRemainingUSD)}</span>
                             ${hasMultipleOrders ? `<button type="button" class="btn btn-outline order-action-btn global-order-pay" data-group-key="${escapeHtml(group.groupKey)}" title="Cargar Pago Global" aria-label="Cargar Pago Global" ${totalRemainingUSD <= 0.01 ? 'disabled style="opacity: 0.4; cursor: not-allowed;"' : ''}>💲</button>` : ''}
@@ -4057,12 +4435,12 @@ export function renderSales(container, preSelectedClient = null) {
                                     const remainingUSD = pedido.remainingUSD !== undefined && pedido.remainingUSD !== null
                                         ? parseFloat(pedido.remainingUSD)
                                         : Math.max(0, totalUSD - paidUSD);
-                                    const isOverdue = Boolean(pedido.deliveryDate && pedido.deliveryDate < todayStr);
+                                    const currentStatus = pedido.orderStatus || 'Por Entregar';
+                                    const isOverdue = Boolean(currentStatus === 'Por Entregar' && pedido.deliveryDate && pedido.deliveryDate < todayStr);
                                     const formattedDate = pedido.deliveryDate
                                         ? formatDateToDDMMYYYY(pedido.deliveryDate)
                                         : 'Sin fecha';
                                     const correlativeStr = escapeHtml(pedido.correlative || pedido.id.slice(-6).toUpperCase());
-                                    const currentStatus = pedido.orderStatus || 'Por Entregar';
                                     const estadoColor = currentStatus === 'Entregado' ? '#10b981' : '#f59e0b';
 
                                     return `
@@ -4111,215 +4489,23 @@ export function renderSales(container, preSelectedClient = null) {
                 </div>
             `; }).join('')}</div>`;
 
-            // Clic en Fecha de Entrega -> Modal resumen de pedido
-            listEl.querySelectorAll('.order-date-btn').forEach(btn => {
+            // Clic en nombre del cliente -> Nueva vista de detalle de pedidos del cliente
+            listEl.querySelectorAll('.orders-client-link').forEach(btn => {
                 btn.addEventListener('click', () => {
-                    const pedido = findPedidoById(btn.dataset.id);
-                    if (pedido) showSaleDetail(pedido);
-                });
-            });
-
-            // Cambio de estado del pedido
-            listEl.querySelectorAll('.order-status-select').forEach(sel => {
-                sel.addEventListener('change', async (e) => {
-                    const newStatus = e.target.value;
-                    const pedido = findPedidoById(sel.dataset.id);
-                    if (!pedido) return;
-                    try {
-                        const pedidoRef = doc(db, "businesses", businessId, "sales", pedido.id);
-                        await updateDoc(pedidoRef, { orderStatus: newStatus });
-                        showNotification("✅ Estado actualizado.", "success");
-                        await loadPedidos();
-                        renderOrdersList();
-                    } catch (err) {
-                        console.error("Error actualizando estado:", err);
-                        showNotification("Error al actualizar el estado del pedido.");
-                    }
-                });
-            });
-
-            // Botón Ver Detalle
-            listEl.querySelectorAll('.view-order-detail').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const pedido = findPedidoById(btn.dataset.id);
-                    if (pedido) showSaleDetail(pedido);
-                });
-            });
-
-            // Botón Imprimir
-            listEl.querySelectorAll('.print-order').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const pedido = findPedidoById(btn.dataset.id);
-                    if (!pedido) return;
-                    const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                    const paySnap = await getDocs(q);
-                    const salePayments = paySnap.docs.map(d => d.data());
-                    await generateDocumentView(pedido, salePayments);
-                });
-            });
-
-            // Botón Eliminar
-            listEl.querySelectorAll('.delete-order').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const pedido = findPedidoById(btn.dataset.id);
-                    if (!pedido) return;
-
-                    const confirmModal = document.createElement('div');
-                    confirmModal.style.cssText = 'position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 1rem;';
-
-                    confirmModal.innerHTML = `
-                        <div class="card" style="width: 100%; max-width: 400px; padding: 2rem; text-align: center; position: relative;">
-                            <div style="font-size: 3.5rem; margin-bottom: 1rem; line-height: 1;">🗑️</div>
-                            <h3 style="margin-bottom: 0.5rem; font-weight: 700; font-size: 1.25rem;">Eliminar Pedido</h3>
-                            <p style="margin-bottom: 1.5rem; color: var(--text-muted); font-size: 0.9rem; line-height: 1.5;">¿Estás seguro de que deseas eliminar este pedido? Esta acción borrará el pedido y sus pagos asociados, y <b>no se puede deshacer</b>.</p>
-                            <div style="display: flex; gap: 1rem; justify-content: center; margin-top: 1.5rem;">
-                                <button class="btn btn-outline" id="cancelConfirmBtn" style="flex: 1; padding: 0.75rem;">Cancelar</button>
-                                <button class="btn btn-primary" id="acceptConfirmBtn" style="flex: 1; padding: 0.75rem; background: #ef4444; border-color: #ef4444; color: white;">Sí, Eliminar</button>
-                            </div>
-                        </div>
-                    `;
-                    document.body.appendChild(confirmModal);
-
-                    confirmModal.querySelector('#cancelConfirmBtn').addEventListener('click', () => {
-                        document.body.removeChild(confirmModal);
-                    });
-
-                    confirmModal.querySelector('#acceptConfirmBtn').addEventListener('click', async () => {
-                        document.body.removeChild(confirmModal);
-                        btn.innerHTML = '⏳';
-                        btn.disabled = true;
-                        try {
-                            const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                            const paySnap = await getDocs(q);
-                            const deletePromises = paySnap.docs.map(payDoc => deleteDoc(doc(db, "businesses", businessId, "payments", payDoc.id)));
-                            await Promise.all(deletePromises);
-                            await deleteDoc(doc(db, "businesses", businessId, "sales", pedido.id));
-                            showNotification("✅ Pedido eliminado", "success");
-                            await loadPedidos();
-                            renderOrdersList();
-                        } catch (err) {
-                            console.error("Error al eliminar:", err);
-                            showNotification("Error al eliminar pedido");
-                            btn.innerHTML = '🗑️';
-                            btn.disabled = false;
-                        }
-                    });
-                });
-            });
-
-            // Botón Editar
-            listEl.querySelectorAll('.edit-order').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const pedido = findPedidoById(btn.dataset.id);
-                    if (!pedido) return;
-                    convertingBudgetId = pedido.id;
-                    cart = [...(pedido.items || [])];
-                    settings = { status: 'contado', ...pedido.settings, type: 'pedido' };
-                    deliveryDate = pedido.deliveryDate || '';
-                    const cli = clients.find(c => c.id === pedido.clientId);
-                    if (cli) selectedClient = cli;
-
-                    const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                    const paySnap = await getDocs(q);
-                    payments = paySnap.docs.map(d => {
-                        const data = d.data();
-                        return {
-                            ...data,
-                            rate: data.rate || data.bcvRate || bcvRate || 1,
-                            ref: data.ref || data.reference || '',
-                            isOld: true,
-                            id: d.id
-                        };
-                    });
-
-                    currentView = 'cart';
+                    selectedOrderClientKey = btn.dataset.groupKey;
+                    currentView = 'order_client_detail';
                     render();
                 });
             });
 
-            // Botón Agregar Pago
-            listEl.querySelectorAll('.add-order-payment').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const pedido = findPedidoById(btn.dataset.id);
-                    if (!pedido) return;
-                    const total = parseFloat(pedido.totalUSD || 0);
-                    const paid = parseFloat(pedido.paidUSD || 0);
-                    const rem = (pedido.remainingUSD !== undefined && pedido.remainingUSD !== null)
-                        ? parseFloat(pedido.remainingUSD)
-                        : Math.max(0, total - paid);
-                    if (rem <= 0.01) return;
-
-                    showReceivablePaymentModal({ ...pedido, remainingUSD: rem }, async () => {
-                        await loadPedidos();
-                        renderOrdersList();
-                    });
-                });
-            });
-
-            // Botón Pago Global (solo clientes con 2 o más pedidos)
-            listEl.querySelectorAll('.global-order-pay').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const group = groups.find(g => g.groupKey === btn.dataset.groupKey);
-                    if (!group) return;
-
-                    const pendingPedidos = group.pedidos
-                        .map(p => {
-                            const total = parseFloat(p.totalUSD || 0);
-                            const paid = parseFloat(p.paidUSD || 0);
-                            const rem = (p.remainingUSD !== undefined && p.remainingUSD !== null)
-                                ? parseFloat(p.remainingUSD)
-                                : Math.max(0, total - paid);
-                            return { ...p, remainingUSD: Math.max(0, rem) };
-                        })
-                        .filter(p => p.remainingUSD > 0.01);
-
-                    const totalDebt = pendingPedidos.reduce((acc, p) => acc + p.remainingUSD, 0);
-                    if (totalDebt <= 0.01 || pendingPedidos.length === 0) return;
-
-                    showReceivableMassPaymentModal({
-                        clientId: group.clientId || '',
-                        clientName: group.clientName,
-                        totalDebt,
-                        sortByDeliveryDateAsc: true,
-                        sales: pendingPedidos
-                    }, async () => {
-                        await loadPedidos();
-                        renderOrdersList();
-                    });
-                });
-            });
-
-            // Botón Facturar
-            listEl.querySelectorAll('.bill-order').forEach(btn => {
-                btn.addEventListener('click', async () => {
-                    const pedido = findPedidoById(btn.dataset.id);
-                    if (!pedido) return;
-                    convertingBudgetId = pedido.id;
-                    cart = [...(pedido.items || [])];
-                    settings = { status: 'contado', ...pedido.settings, type: 'venta' };
-                    const cli = clients.find(c => c.id === pedido.clientId);
-                    if (cli) selectedClient = cli;
-
-                    const q = query(collection(db, "businesses", businessId, "payments"), where("saleId", "==", pedido.id));
-                    const paySnap = await getDocs(q);
-                    payments = paySnap.docs.map(d => {
-                        const data = d.data();
-                        return {
-                            ...data,
-                            rate: data.rate || data.bcvRate || bcvRate || 1,
-                            ref: data.ref || data.reference || '',
-                            isOld: true,
-                            id: d.id
-                        };
-                    });
-
-                    currentView = 'cart';
-                    render();
-                });
+            bindOrderActionEvents(listEl, groups, async () => {
+                await loadPedidos();
+                renderOrdersList();
             });
         };
 
         container.querySelector('#backToCartBtnOrders').addEventListener('click', () => {
+            selectedOrderClientKey = null;
             currentView = 'cart';
             render();
         });
@@ -4341,7 +4527,463 @@ export function renderSales(container, preSelectedClient = null) {
             render();
         });
 
+        container.querySelector('#openToDeliverBtn').addEventListener('click', async () => {
+            toDeliverSearchTerm = '';
+            await loadPedidos();
+            currentView = 'to_deliver';
+            render();
+        });
+
         renderOrdersList();
+    }
+
+    function renderOrderClientDetailView() {
+        const groups = buildOrderClientGroups(false);
+        const group = groups.find(g => g.groupKey === selectedOrderClientKey);
+        if (!group || group.pedidos.length === 0) {
+            selectedOrderClientKey = null;
+            currentView = 'orders';
+            renderOrdersView();
+            return;
+        }
+
+        const todayStr = getToday();
+        const totalRemainingUSD = group.pedidos.reduce((acc, p) => {
+            const t = parseFloat(p.totalUSD || 0);
+            const paid = parseFloat(p.paidUSD || 0);
+            const rem = (p.remainingUSD !== undefined && p.remainingUSD !== null)
+                ? parseFloat(p.remainingUSD)
+                : Math.max(0, t - paid);
+            return acc + Math.max(0, rem);
+        }, 0);
+        const hasMultipleOrders = group.pedidos.length >= 2;
+        const remColor = totalRemainingUSD > 0.01 ? 'var(--danger)' : 'var(--success)';
+
+        container.innerHTML = `
+            <style>
+                .order-client-detail-header {
+                    padding: 0.65rem 1.25rem;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    flex: none;
+                    margin: 0;
+                }
+                .order-client-detail-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.85rem;
+                    min-width: 0;
+                }
+                .order-client-detail-name {
+                    font-size: 1.3rem;
+                    font-weight: 800;
+                    color: var(--primary);
+                    margin: 0;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .order-client-detail-right {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.5rem;
+                    flex-wrap: wrap;
+                    margin-left: auto;
+                }
+                .orders-client-remaining {
+                    font-size: 0.76rem;
+                    font-weight: 700;
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    padding: 0.16rem 0.6rem;
+                    border-radius: 999px;
+                    white-space: nowrap;
+                }
+                .orders-client-count {
+                    font-size: 0.74rem;
+                    font-weight: 700;
+                    color: var(--text-muted);
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    padding: 0.16rem 0.6rem;
+                    border-radius: 999px;
+                    white-space: nowrap;
+                }
+                .order-detail-cards-wrap {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    gap: 0.9rem;
+                }
+                .order-detail-card {
+                    width: 100%;
+                    max-width: 850px;
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    border-left: 4px solid var(--primary);
+                    border-radius: 12px;
+                    overflow: hidden;
+                }
+                .order-detail-card.overdue {
+                    border-left-color: var(--danger);
+                }
+                .order-detail-card-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.65rem;
+                    flex-wrap: wrap;
+                    padding: 0.65rem 0.9rem;
+                    background: var(--background);
+                    border-bottom: 1px solid var(--border);
+                }
+                .order-detail-head-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.55rem;
+                    flex-wrap: wrap;
+                }
+                .order-detail-correlative {
+                    font-family: monospace;
+                    font-size: 0.82rem;
+                    font-weight: 700;
+                    color: var(--text-main);
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    padding: 0.18rem 0.55rem;
+                    border-radius: 8px;
+                }
+                .order-date-btn {
+                    background: rgba(37, 99, 235, 0.1);
+                    color: var(--primary);
+                    border: 1px solid rgba(37, 99, 235, 0.25);
+                    border-radius: 8px;
+                    padding: 0.22rem 0.55rem;
+                    font-size: 0.78rem;
+                    font-weight: 700;
+                    cursor: pointer;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.35rem;
+                    line-height: 1.2;
+                    font-family: inherit;
+                    transition: background-color 0.15s;
+                }
+                .order-date-btn:hover {
+                    background: rgba(37, 99, 235, 0.18);
+                }
+                .order-date-btn.overdue {
+                    background: rgba(239, 68, 68, 0.12);
+                    color: var(--danger);
+                    border-color: rgba(239, 68, 68, 0.35);
+                }
+                .order-date-btn.overdue:hover {
+                    background: rgba(239, 68, 68, 0.2);
+                }
+                .order-overdue-badge {
+                    font-size: 0.62rem;
+                    font-weight: 800;
+                    text-transform: uppercase;
+                    letter-spacing: 0.03em;
+                }
+                .order-detail-products {
+                    padding: 0.75rem 0.9rem;
+                }
+                .order-detail-products-title {
+                    font-size: 0.68rem;
+                    font-weight: 700;
+                    text-transform: uppercase;
+                    letter-spacing: 0.05em;
+                    color: var(--text-muted);
+                    margin-bottom: 0.5rem;
+                }
+                .order-detail-item-row {
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: flex-start;
+                    gap: 0.75rem;
+                    padding: 0.42rem 0;
+                    border-bottom: 1px dashed var(--border);
+                    font-size: 0.85rem;
+                }
+                .order-detail-item-row:last-child {
+                    border-bottom: none;
+                    padding-bottom: 0;
+                }
+                .order-detail-item-main {
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 0.45rem;
+                    min-width: 0;
+                    flex: 1;
+                }
+                .order-detail-qty-badge {
+                    color: var(--text-main);
+                    font-weight: 600;
+                    font-size: inherit;
+                    font-family: inherit;
+                    line-height: 1.3;
+                    flex-shrink: 0;
+                }
+                .order-detail-item-name {
+                    font-weight: 600;
+                    color: var(--text-main);
+                    line-height: 1.3;
+                    word-break: break-word;
+                }
+                .order-detail-item-sub {
+                    font-size: 0.72rem;
+                    color: var(--text-muted);
+                    margin-top: 0.12rem;
+                }
+                .order-detail-item-price {
+                    font-weight: 700;
+                    color: var(--text-main);
+                    white-space: nowrap;
+                    flex-shrink: 0;
+                }
+                .order-detail-card-foot {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.75rem;
+                    flex-wrap: wrap;
+                    padding: 0.65rem 0.9rem;
+                    background: rgba(148, 163, 184, 0.05);
+                    border-top: 1px solid var(--border);
+                }
+                .order-detail-amounts {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(85px, auto));
+                    gap: 1rem;
+                    align-items: center;
+                }
+                .order-detail-amt-label {
+                    font-size: 0.65rem;
+                    text-transform: uppercase;
+                    color: var(--text-muted);
+                    font-weight: 700;
+                    letter-spacing: 0.04em;
+                }
+                .order-detail-amt-val {
+                    font-size: 0.88rem;
+                    font-weight: 800;
+                }
+                .order-actions-group {
+                    display: inline-flex;
+                    gap: 0.3rem;
+                    justify-content: center;
+                    align-items: center;
+                    flex-wrap: wrap;
+                }
+                .order-action-btn {
+                    width: 32px !important;
+                    height: 32px !important;
+                    min-width: 32px;
+                    padding: 0 !important;
+                    border-radius: 8px !important;
+                    display: inline-flex !important;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 0.88rem !important;
+                    line-height: 1;
+                }
+                @media (max-width: 767px) {
+                    .order-client-detail-header {
+                        padding: 0.6rem 0.85rem;
+                        gap: 0.55rem;
+                    }
+                    .order-client-detail-left {
+                        width: 100%;
+                    }
+                    .order-client-detail-name {
+                        font-size: 1.15rem;
+                        white-space: normal;
+                        overflow: visible;
+                        text-overflow: clip;
+                        line-height: 1.2;
+                    }
+                    .order-client-detail-right {
+                        width: 100%;
+                        margin-left: 0;
+                        justify-content: flex-start;
+                    }
+                    .order-client-detail-right .orders-client-count {
+                        margin-left: auto;
+                    }
+                    #orderClientDetailContainer {
+                        padding: 0.65rem 0.5rem !important;
+                    }
+                    .order-detail-card-head {
+                        padding: 0.6rem 0.75rem;
+                    }
+                    .order-detail-products {
+                        padding: 0.65rem 0.75rem;
+                    }
+                    .order-detail-card-foot {
+                        flex-direction: column;
+                        align-items: stretch;
+                        gap: 0.6rem;
+                        padding: 0.6rem 0.75rem;
+                    }
+                    .order-detail-amounts {
+                        grid-template-columns: repeat(3, 1fr);
+                        gap: 0.4rem;
+                        text-align: center;
+                        padding-bottom: 0.5rem;
+                        border-bottom: 1px dashed var(--border);
+                    }
+                    .order-detail-card-foot .order-actions-group {
+                        width: 100%;
+                        justify-content: center;
+                        gap: 0.35rem;
+                    }
+                    .order-action-btn {
+                        width: 30px !important;
+                        height: 30px !important;
+                        min-width: 30px !important;
+                        font-size: 0.82rem !important;
+                    }
+                }
+            </style>
+            <div style="position: absolute; top: 0.75rem; bottom: 0.75rem; left: 0.75rem; right: 0.75rem; display: flex; flex-direction: column; gap: 8px; overflow: hidden;">
+                <div class="card order-client-detail-header">
+                    <div class="order-client-detail-left">
+                        <button id="backToOrdersFromClientBtn" class="btn btn-outline" style="height: 38px; width: auto; font-size: 0.85rem; padding: 0.5rem 1rem; white-space: nowrap; flex-shrink: 0;">← Volver</button>
+                        <h2 class="order-client-detail-name">👤 ${escapeHtml(group.clientName)}</h2>
+                    </div>
+
+                    <div class="order-client-detail-right">
+                        <span class="orders-client-remaining" style="color: ${remColor};">Restante: $${fmt(totalRemainingUSD)}</span>
+                        ${hasMultipleOrders ? `<button type="button" class="btn btn-outline order-action-btn global-order-pay" data-group-key="${escapeHtml(group.groupKey)}" title="Cargar Pago Global" aria-label="Cargar Pago Global" ${totalRemainingUSD <= 0.01 ? 'disabled style="opacity: 0.4; cursor: not-allowed;"' : ''}>💲</button>` : ''}
+                        <span class="orders-client-count">${group.pedidos.length} ${group.pedidos.length === 1 ? 'pedido' : 'pedidos'}</span>
+                    </div>
+                </div>
+
+                <div id="orderClientDetailContainer" class="card" style="flex: 1; overflow-y: auto; padding: 0.75rem 1.25rem; margin: 0;">
+                    <div class="order-detail-cards-wrap">
+                        ${group.pedidos.map(pedido => {
+                            const totalUSD = parseFloat(pedido.totalUSD || 0);
+                            const paidUSD = parseFloat(pedido.paidUSD || 0);
+                            const remainingUSD = pedido.remainingUSD !== undefined && pedido.remainingUSD !== null
+                                ? parseFloat(pedido.remainingUSD)
+                                : Math.max(0, totalUSD - paidUSD);
+                            const currentStatus = pedido.orderStatus || 'Por Entregar';
+                            const isOverdue = Boolean(currentStatus === 'Por Entregar' && pedido.deliveryDate && pedido.deliveryDate < todayStr);
+                            const formattedDate = pedido.deliveryDate
+                                ? formatDateToDDMMYYYY(pedido.deliveryDate)
+                                : 'Sin fecha';
+                            const correlativeStr = escapeHtml(pedido.correlative || pedido.id.slice(-6).toUpperCase());
+                            const estadoColor = currentStatus === 'Entregado' ? '#10b981' : '#f59e0b';
+                            const items = Array.isArray(pedido.items) ? pedido.items : [];
+
+                            return `
+                            <article class="order-detail-card ${isOverdue ? 'overdue' : ''}">
+                                <div class="order-detail-card-head">
+                                    <div class="order-detail-head-left">
+                                        <button
+                                            type="button"
+                                            class="order-date-btn ${isOverdue ? 'overdue' : ''}"
+                                            data-id="${escapeHtml(pedido.id)}"
+                                            title="Ver resumen del pedido"
+                                        >
+                                            <span>📅 ${formattedDate}</span>
+                                            ${isOverdue ? '<span class="order-overdue-badge">Atrasado</span>' : ''}
+                                        </button>
+                                        <span class="order-detail-correlative">${correlativeStr}</span>
+                                    </div>
+                                    <select
+                                        class="order-status-select"
+                                        data-id="${escapeHtml(pedido.id)}"
+                                        style="padding: 0.22rem 0.6rem; border-radius: 20px; font-size: 0.74rem; font-weight: 700; background-color: ${estadoColor}20; color: ${estadoColor}; border: 1px solid ${estadoColor}40; outline: none; cursor: pointer;"
+                                    >
+                                        <option value="Por Entregar" ${currentStatus === 'Por Entregar' ? 'selected' : ''}>Por Entregar</option>
+                                        <option value="Entregado" ${currentStatus === 'Entregado' ? 'selected' : ''}>Entregado</option>
+                                    </select>
+                                </div>
+
+                                <div class="order-detail-products">
+                                    <div class="order-detail-products-title">Productos (${items.length})</div>
+                                    ${items.length === 0
+                                        ? '<p class="text-muted" style="font-size: 0.82rem; margin: 0;">Sin productos registrados.</p>'
+                                        : items.map(item => `
+                                            <div class="order-detail-item-row">
+                                                <div class="order-detail-item-main">
+                                                    <span class="order-detail-qty-badge">${item.qty || 1}x</span>
+                                                    <div>
+                                                        <div class="order-detail-item-name">${escapeHtml(item.name || item.productName || 'Producto')}</div>
+                                                        ${(item.unitContent && item.unitContent > 1)
+                                                            ? `<div class="order-detail-item-sub">${item.qty} ${escapeHtml(item.sellUnit || '')} × ${item.unitContent} ${escapeHtml(item.baseUnit || 'ud')}</div>`
+                                                            : ''}
+                                                        ${(Array.isArray(item.extras) && item.extras.length > 0)
+                                                            ? `<div class="order-detail-item-sub">+ ${item.extras.map(ex => escapeHtml(ex.name || '')).filter(Boolean).join(', ')}</div>`
+                                                            : ''}
+                                                    </div>
+                                                </div>
+                                                <span class="order-detail-item-price">$${fmt(item.total || 0)}</span>
+                                            </div>
+                                        `).join('')
+                                    }
+                                </div>
+
+                                <div class="order-detail-card-foot">
+                                    <div class="order-detail-amounts">
+                                        <div>
+                                            <div class="order-detail-amt-label">Total</div>
+                                            <div class="order-detail-amt-val" style="color: var(--text-main);">$${fmt(totalUSD)}</div>
+                                        </div>
+                                        <div>
+                                            <div class="order-detail-amt-label">Abonado</div>
+                                            <div class="order-detail-amt-val" style="color: var(--success);">$${fmt(paidUSD)}</div>
+                                        </div>
+                                        <div>
+                                            <div class="order-detail-amt-label">Restante</div>
+                                            <div class="order-detail-amt-val" style="color: ${remainingUSD > 0.01 ? 'var(--danger)' : 'var(--success)'};">$${fmt(remainingUSD)}</div>
+                                        </div>
+                                    </div>
+                                    <div class="order-actions-group">
+                                        <button class="btn btn-outline order-action-btn view-order-detail" data-id="${escapeHtml(pedido.id)}" title="Ver Detalle" aria-label="Ver Detalle">👁️</button>
+                                        <button class="btn btn-outline order-action-btn print-order" data-id="${escapeHtml(pedido.id)}" title="Imprimir PDF" aria-label="Imprimir PDF">🖨️</button>
+                                        <button class="btn btn-outline order-action-btn edit-order" data-id="${escapeHtml(pedido.id)}" title="Editar" aria-label="Editar">✏️</button>
+                                        <button class="btn btn-outline order-action-btn delete-order" data-id="${escapeHtml(pedido.id)}" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.4);" title="Eliminar" aria-label="Eliminar">🗑️</button>
+                                        <button class="btn btn-outline order-action-btn add-order-payment" data-id="${escapeHtml(pedido.id)}" title="${remainingUSD <= 0.01 ? 'Pedido pagado en su totalidad' : 'Agregar Pago'}" aria-label="Agregar Pago" ${remainingUSD <= 0.01 ? 'disabled style="opacity: 0.4; cursor: not-allowed;"' : ''}>💲</button>
+                                        <button class="btn btn-outline order-action-btn bill-order" data-id="${escapeHtml(pedido.id)}" title="Facturar" aria-label="Facturar">🛒</button>
+                                    </div>
+                                </div>
+                            </article>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+            </div>
+
+            <!-- Detail Modal -->
+            <div id="saleDetailModal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 2000; align-items: center; justify-content: center; padding: 1rem;">
+                <div class="card" style="width: 100%; max-width: 600px; max-height: 90vh; overflow-y: auto; padding: 2rem; position: relative;">
+                    <button id="closeDetailBtn" style="position: absolute; top: 1rem; right: 1rem; background: none; border: none; font-size: 1.5rem; cursor: pointer; color: var(--text-main);">✕</button>
+                    <div id="modalContent"></div>
+                </div>
+            </div>
+        `;
+
+        container.querySelector('#backToOrdersFromClientBtn').addEventListener('click', () => {
+            selectedOrderClientKey = null;
+            currentView = 'orders';
+            render();
+        });
+
+        const modal = container.querySelector('#saleDetailModal');
+        container.querySelector('#closeDetailBtn').addEventListener('click', () => {
+            modal.style.display = 'none';
+        });
+
+        bindOrderActionEvents(container, [group], async () => {
+            await loadPedidos();
+            renderOrderClientDetailView();
+        });
     }
 
     function renderProductionView() {
@@ -4699,6 +5341,362 @@ export function renderSales(container, preSelectedClient = null) {
         runProductionProcess();
     }
 
+    function renderToDeliverView() {
+        const todayStr = getToday();
+        const formattedToday = formatDateToDDMMYYYY(todayStr);
+
+        container.innerHTML = `
+            <style>
+                .todeliver-header-bar {
+                    padding: 0.55rem 1.25rem;
+                    display: flex;
+                    flex-wrap: wrap;
+                    align-items: center;
+                    gap: 0.75rem;
+                    justify-content: space-between;
+                    flex: none;
+                    margin: 0;
+                    box-sizing: border-box;
+                    max-width: 100%;
+                }
+                .todeliver-header-left {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.85rem;
+                    min-width: 0;
+                }
+                .todeliver-title {
+                    font-size: 1.45rem;
+                    font-weight: 800;
+                    color: var(--primary);
+                    margin: 0;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.45rem;
+                    white-space: nowrap;
+                }
+                .todeliver-header-right {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.55rem;
+                    flex: 1;
+                    justify-content: flex-end;
+                    min-width: 0;
+                }
+                .todeliver-meta-pill {
+                    height: 38px;
+                    padding: 0 0.85rem;
+                    border-radius: 10px;
+                    display: inline-flex;
+                    align-items: center;
+                    font-size: 0.85rem;
+                    font-weight: 600;
+                    color: var(--text-main);
+                    background: var(--background);
+                    border: 1px solid var(--border);
+                    box-sizing: border-box;
+                    white-space: nowrap;
+                    flex-shrink: 0;
+                }
+                .todeliver-search-input {
+                    flex: 1;
+                    width: 100%;
+                    max-width: 300px;
+                    min-width: 140px;
+                    height: 38px;
+                    padding: 0 0.85rem;
+                    border-radius: 10px;
+                    border: 1px solid var(--border);
+                    background: var(--background);
+                    color: var(--text-main);
+                    font-size: 0.85rem;
+                    font-family: inherit;
+                    outline: none;
+                    box-sizing: border-box;
+                    transition: border-color 0.2s, box-shadow 0.2s;
+                }
+                .todeliver-search-input:focus {
+                    border-color: var(--primary);
+                    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+                }
+                .todeliver-cards-wrap {
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    gap: 0.85rem;
+                    width: 100%;
+                    box-sizing: border-box;
+                }
+                .todeliver-card {
+                    width: 100%;
+                    max-width: 800px;
+                    background: var(--surface);
+                    border: 1px solid var(--border);
+                    border-left: 4px solid var(--primary);
+                    border-radius: 12px;
+                    overflow: hidden;
+                    box-sizing: border-box;
+                }
+                .todeliver-card-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 0.65rem;
+                    padding: 0.65rem 0.9rem;
+                    background: var(--background);
+                    border-bottom: 1px solid var(--border);
+                    box-sizing: border-box;
+                }
+                .todeliver-client-name {
+                    margin: 0;
+                    font-size: 0.95rem;
+                    font-weight: 800;
+                    color: var(--text-main);
+                    min-width: 0;
+                    flex: 1;
+                    word-break: break-word;
+                    overflow-wrap: anywhere;
+                    line-height: 1.25;
+                }
+                .todeliver-status-select {
+                    padding: 0.2rem 0.55rem;
+                    border-radius: 20px;
+                    font-size: 0.74rem;
+                    font-weight: 700;
+                    outline: none;
+                    cursor: pointer;
+                    flex-shrink: 0;
+                }
+                .todeliver-products {
+                    padding: 0.7rem 0.9rem;
+                    box-sizing: border-box;
+                }
+                .todeliver-item-row {
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 0.55rem;
+                    padding: 0.38rem 0;
+                    border-bottom: 1px dashed var(--border);
+                    font-size: 0.86rem;
+                }
+                .todeliver-item-row:last-child {
+                    border-bottom: none;
+                    padding-bottom: 0;
+                }
+                .todeliver-item-qty {
+                    color: var(--text-main);
+                    font-weight: 600;
+                    font-size: inherit;
+                    font-family: inherit;
+                    line-height: 1.3;
+                    flex-shrink: 0;
+                }
+                .todeliver-item-info {
+                    min-width: 0;
+                    flex: 1;
+                }
+                .todeliver-item-name {
+                    font-weight: 600;
+                    color: var(--text-main);
+                    word-break: break-word;
+                    overflow-wrap: anywhere;
+                    line-height: 1.3;
+                }
+                .todeliver-item-sub {
+                    font-size: 0.72rem;
+                    color: var(--text-muted);
+                    margin-top: 0.1rem;
+                    word-break: break-word;
+                }
+                @media (max-width: 767px) {
+                    .todeliver-header-bar {
+                        padding: 0.6rem 0.85rem;
+                        gap: 0.55rem;
+                    }
+                    .todeliver-header-left {
+                        width: 100%;
+                        gap: 0.75rem;
+                    }
+                    .todeliver-title {
+                        font-size: 1.2rem;
+                    }
+                    .todeliver-header-right {
+                        width: 100%;
+                        flex: 0 0 100%;
+                        flex-direction: row;
+                        align-items: center;
+                        gap: 0.5rem;
+                    }
+                    .todeliver-count-text {
+                        display: none;
+                    }
+                    .todeliver-meta-pill {
+                        padding: 0 0.65rem;
+                        font-size: 0.82rem;
+                    }
+                    .todeliver-search-input {
+                        max-width: none;
+                        min-width: 0;
+                        flex: 1;
+                        width: auto;
+                        height: 38px;
+                    }
+                    #toDeliverListContainer {
+                        padding: 0.65rem 0.5rem !important;
+                    }
+                    .todeliver-card-head {
+                        padding: 0.6rem 0.75rem;
+                        gap: 0.5rem;
+                    }
+                    .todeliver-client-name {
+                        font-size: 0.9rem;
+                    }
+                    .todeliver-status-select {
+                        font-size: 0.7rem;
+                        padding: 0.16rem 0.45rem;
+                    }
+                    .todeliver-products {
+                        padding: 0.6rem 0.75rem;
+                    }
+                }
+            </style>
+            <div style="position: absolute; top: 0.75rem; bottom: 0.75rem; left: 0.75rem; right: 0.75rem; display: flex; flex-direction: column; gap: 8px; overflow: hidden;">
+                <div class="card todeliver-header-bar">
+                    <div class="todeliver-header-left">
+                        <button id="backToOrdersFromDeliverBtn" class="btn btn-outline" style="height: 38px; width: auto; font-size: 0.85rem; padding: 0.5rem 1rem; white-space: nowrap; flex-shrink: 0;">← Volver</button>
+                        <h2 class="todeliver-title">
+                            ${getToDeliverIconSvg(22)}
+                            <span>Por Entregar</span>
+                        </h2>
+                    </div>
+
+                    <div class="todeliver-header-right">
+                        <span id="toDeliverCountBadge" class="todeliver-meta-pill"><span>📅 ${formattedToday}</span><span class="todeliver-count-text">&nbsp;· 0</span></span>
+                        <input
+                            type="search"
+                            id="toDeliverSearchInput"
+                            class="todeliver-search-input"
+                            placeholder="🔍 Buscar cliente..."
+                            value="${escapeHtml(toDeliverSearchTerm)}"
+                            autocomplete="off"
+                        >
+                    </div>
+                </div>
+
+                <div id="toDeliverListContainer" class="card" style="flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0.75rem 1.25rem; margin: 0;"></div>
+            </div>
+        `;
+
+        const renderToDeliverList = () => {
+            const listEl = container.querySelector('#toDeliverListContainer');
+            const badgeEl = container.querySelector('#toDeliverCountBadge');
+            if (!listEl) return;
+
+            const term = normalizeText(toDeliverSearchTerm);
+            const todayPending = allPedidos
+                .filter(p => {
+                    const isPorEntregar = p.orderStatus === 'Por Entregar' || (!p.orderStatus && p.status === 'pedido');
+                    return isPorEntregar && p.deliveryDate === todayStr;
+                })
+                .filter(p => !term || normalizeText(p.clientName).includes(term))
+                .sort((a, b) => {
+                    const nameCmp = (a.clientName || 'Sin Cliente').trim().localeCompare(
+                        (b.clientName || 'Sin Cliente').trim(),
+                        'es',
+                        { sensitivity: 'base' }
+                    );
+                    if (nameCmp !== 0) return nameCmp;
+                    return getOrderCreatedTimestamp(a) - getOrderCreatedTimestamp(b);
+                });
+
+            if (badgeEl) {
+                badgeEl.innerHTML = `<span>📅 ${formattedToday}</span><span class="todeliver-count-text">&nbsp;· ${todayPending.length} ${todayPending.length === 1 ? 'pedido' : 'pedidos'}</span>`;
+            }
+
+            if (todayPending.length === 0) {
+                const emptyMsg = term
+                    ? `No se encontraron pedidos por entregar hoy para "${escapeHtml(toDeliverSearchTerm.trim())}".`
+                    : `No hay pedidos por entregar para hoy (${formattedToday}).`;
+                listEl.innerHTML = `<p class="text-muted" style="text-align: center; padding: 3rem;">${emptyMsg}</p>`;
+                return;
+            }
+
+            listEl.innerHTML = `<div class="todeliver-cards-wrap">${todayPending.map(pedido => {
+                const displayClient = (pedido.clientName || 'Sin Cliente').trim();
+                const currentStatus = pedido.orderStatus || 'Por Entregar';
+                const estadoColor = currentStatus === 'Entregado' ? '#10b981' : '#f59e0b';
+                const items = Array.isArray(pedido.items) ? pedido.items : [];
+
+                return `
+                <article class="todeliver-card">
+                    <div class="todeliver-card-head">
+                        <h3 class="todeliver-client-name">${escapeHtml(displayClient)}</h3>
+                        <select
+                            class="todeliver-status-select"
+                            data-id="${escapeHtml(pedido.id)}"
+                            style="background-color: ${estadoColor}20; color: ${estadoColor}; border: 1px solid ${estadoColor}40;"
+                        >
+                            <option value="Por Entregar" ${currentStatus === 'Por Entregar' ? 'selected' : ''}>Por Entregar</option>
+                            <option value="Entregado" ${currentStatus === 'Entregado' ? 'selected' : ''}>Entregado</option>
+                        </select>
+                    </div>
+                    <div class="todeliver-products">
+                        ${items.length === 0
+                            ? '<p class="text-muted" style="font-size: 0.82rem; margin: 0;">Sin productos registrados.</p>'
+                            : items.map(item => `
+                                <div class="todeliver-item-row">
+                                    <span class="todeliver-item-qty">${item.qty || 1}x</span>
+                                    <div class="todeliver-item-info">
+                                        <div class="todeliver-item-name">${escapeHtml(item.name || item.productName || 'Producto')}</div>
+                                        ${(item.unitContent && item.unitContent > 1)
+                                            ? `<div class="todeliver-item-sub">${item.qty} ${escapeHtml(item.sellUnit || '')} × ${item.unitContent} ${escapeHtml(item.baseUnit || 'ud')}</div>`
+                                            : ''}
+                                        ${(Array.isArray(item.extras) && item.extras.length > 0)
+                                            ? `<div class="todeliver-item-sub">+ ${item.extras.map(ex => escapeHtml(ex.name || '')).filter(Boolean).join(', ')}</div>`
+                                            : ''}
+                                    </div>
+                                </div>
+                            `).join('')
+                        }
+                    </div>
+                </article>
+                `;
+            }).join('')}</div>`;
+
+            listEl.querySelectorAll('.todeliver-status-select').forEach(sel => {
+                sel.addEventListener('change', async (e) => {
+                    const newStatus = e.target.value;
+                    const pedidoId = sel.dataset.id;
+                    if (!pedidoId) return;
+                    sel.disabled = true;
+                    try {
+                        const pedidoRef = doc(db, "businesses", businessId, "sales", pedidoId);
+                        await updateDoc(pedidoRef, { orderStatus: newStatus });
+                        showNotification("✅ Estado actualizado.", "success");
+                        await loadPedidos();
+                        renderToDeliverList();
+                    } catch (err) {
+                        console.error("Error actualizando estado en Por Entregar:", err);
+                        showNotification("Error al actualizar el estado del pedido.");
+                        sel.disabled = false;
+                    }
+                });
+            });
+        };
+
+        container.querySelector('#backToOrdersFromDeliverBtn').addEventListener('click', () => {
+            currentView = 'orders';
+            render();
+        });
+
+        container.querySelector('#toDeliverSearchInput').addEventListener('input', (e) => {
+            toDeliverSearchTerm = e.target.value;
+            renderToDeliverList();
+        });
+
+        renderToDeliverList();
+    }
+
     async function loadHistorySummary(summaryContainer) {
         if (!summaryContainer) return;
         const shiftStart = new Date();
@@ -4796,6 +5794,12 @@ export function renderSales(container, preSelectedClient = null) {
             salePayments = paySnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
         }
 
+        const bcvDisplayInfo = await resolveDocumentBcvDisplay(sale);
+        if (!bcvDisplayInfo.missingTodayRate && shouldUseTodayBcvRate(sale) && bcvDisplayInfo.rate > 0) {
+            bcvRate = bcvDisplayInfo.rate;
+        }
+        const displayTotalBs = bcvDisplayInfo.totalBs;
+
         let headerType = isBudget ? 'Presupuesto' : isOrder ? 'Pedido' : 'Venta';
         let headerLabel = isBudget ? 'Presupuesto:' : isOrder ? 'Pedido:' : 'Factura:';
         let correlativeStr = sale.correlative || sale.id.slice(-6).toUpperCase();
@@ -4862,7 +5866,7 @@ export function renderSales(container, preSelectedClient = null) {
                         <span>TOTAL</span>
                         <span style="color: var(--primary);">$${fmt(sale.totalUSD)}</span>
                     </div>
-                    <div style="text-align: right; color: var(--text-muted); font-size: 0.8rem; margin-top: 0.25rem;">Bs. ${fmt(sale.totalBs)}</div>
+                    <div style="text-align: right; color: var(--text-muted); font-size: 0.8rem; margin-top: 0.25rem;">Bs. ${fmt(displayTotalBs)}</div>
                 </div>
 
                 ${isBudget ? '' : `
@@ -4941,7 +5945,7 @@ export function renderSales(container, preSelectedClient = null) {
                         <p style="font-size: 20px; font-weight: 700; color: #a4c9ff; margin: 0; font-family: 'JetBrains Mono', monospace;">$${fmt(sale.totalUSD)}</p>
                     </div>
                     <div style="text-align: right;">
-                        <p style="font-size: 13px; color: #8b919d; margin: 0;">Bs. ${fmt(sale.totalBs)}</p>
+                        <p style="font-size: 13px; color: #8b919d; margin: 0;">Bs. ${fmt(displayTotalBs)}</p>
                     </div>
                 </div>
 
@@ -5007,11 +6011,11 @@ export function renderSales(container, preSelectedClient = null) {
                 if (paymentData) {
                     closeModal(); 
                     showReceivablePaymentModal(sale, async () => {
-                        if (currentView === 'orders') {
+                        if (currentView === 'orders' || currentView === 'order_client_detail') {
                             await loadPedidos();
-                            renderOrdersView();
+                            render();
                         }
-                        const updated = currentView === 'orders' ? allPedidos.find(p => p.id === sale.id) : sale;
+                        const updated = (currentView === 'orders' || currentView === 'order_client_detail') ? allPedidos.find(p => p.id === sale.id) : sale;
                         showSaleDetail(updated || sale);
                     }, paymentData);
                 }
@@ -5047,9 +6051,9 @@ export function renderSales(container, preSelectedClient = null) {
                             sale.paidUSD = newPaidUSD;
                             sale.status = newStatus;
                             showCustomAlert("Éxito", "Pago eliminado exitosamente.");
-                            if (currentView === 'orders') {
+                            if (currentView === 'orders' || currentView === 'order_client_detail') {
                                 await loadPedidos();
-                                renderOrdersView();
+                                render();
                             }
                             showSaleDetail(sale); 
                         } catch (error) {
@@ -5062,6 +6066,11 @@ export function renderSales(container, preSelectedClient = null) {
         });
 
         modal.style.display = 'flex';
+        if (bcvDisplayInfo.missingTodayRate) {
+            showMissingTodayBcvModal(bcvDisplayInfo.todayStr, bcvDisplayInfo.rate, () => {
+                modal.style.display = 'none';
+            });
+        }
     }
 
     function convertToSale(budget) {
@@ -5101,6 +6110,12 @@ export function renderSales(container, preSelectedClient = null) {
         const isBudget = docType === 'presupuesto';
         const printWindow = window.open('', '_blank');
         const businessId = localStorage.getItem('businessId');
+        const bcvDocInfo = await resolveDocumentBcvDisplay(sale);
+        const docBcvRate = bcvDocInfo.rate;
+        const docTotalBs = bcvDocInfo.netTotalBs;
+        if (bcvDocInfo.missingTodayRate) {
+            showMissingTodayBcvModal(bcvDocInfo.todayStr, bcvDocInfo.rate);
+        }
         let businessData = {};
         try {
             const snap = await getDoc(doc(db, "businesses", businessId));
@@ -5233,7 +6248,7 @@ export function renderSales(container, preSelectedClient = null) {
                             <div class="budget-id">
                                 <h2 style="margin: 0; color: #2d3748; font-size: 18px; font-weight: bold; text-transform: uppercase;">${isBudget ? 'PRESUPUESTO' : 'FACTURA NO FISCAL'}</h2>
                                 <p style="margin: 4px 0; font-weight: bold; color: #4a5568; font-size: 14px;">${isBudget ? 'N°:' : 'Factura N°:'} ${sale.correlative || sale.id.slice(-6).toUpperCase()}</p>
-                                <div style="font-size: 12px; color: #000;">${formattedDate} - Tasa BCV: Bs. ${fmt(sale.bcvRate || (sale.totalBs / sale.totalUSD))}</div>
+                                <div style="font-size: 12px; color: #000;">${formattedDate} - Tasa BCV: Bs. ${fmt(docBcvRate)}</div>
                                 <div style="color: #2b6cb0; font-weight: bold; font-size: 12px; margin-top: 5px; text-transform: uppercase;">ESTADO: ${sale.status}</div>
                             </div>
                         </div>
@@ -5284,7 +6299,7 @@ export function renderSales(container, preSelectedClient = null) {
                                 <span>$ ${fmt((sale.totalUSD || 0) - (sale.discountProntoPagoUSD || 0))}</span>
                             </div>
                             <div style="text-align: right; margin-top: 8px; font-weight: bold; color: #4a5568; font-size: 15px;">
-                                TOTAL BS: ${fmt(((sale.totalUSD || 0) - (sale.discountProntoPagoUSD || 0)) * (sale.bcvRate || (sale.totalBs / sale.totalUSD)))}
+                                TOTAL BS: ${fmt(docTotalBs)}
                             </div>
                         </div>
 
